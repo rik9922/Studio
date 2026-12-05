@@ -1,0 +1,35 @@
+{
+  "name": "universal-creative-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline-first desktop creative-production studio for structured manuscripts, assets, and publishing",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @ucs/desktop dev",
+    "build": "pnpm --filter @ucs/contracts --filter @ucs/domain --filter @ucs/project-format --filter @ucs/persistence-sqlite --filter @ucs/application --filter @ucs/design-system --filter @ucs/desktop build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint .",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx,css,json,md}\" \"packages/**/*.{ts,tsx,css,json,md}\" \"scripts/**/*.{mjs,js}\" \"*.{json,mjs,yml}\"",
+    "format:write": "prettier --write \"apps/**/*.{ts,tsx,css,json,md}\" \"packages/**/*.{ts,tsx,css,json,md}\" \"scripts/**/*.{mjs,js}\" \"*.{json,mjs,yml}\"",
+    "test": "vitest run",
+    "test:integration": "vitest run packages/application packages/persistence-sqlite packages/project-format",
+    "test:e2e": "pnpm --filter @ucs/desktop test:e2e",
+    "license:check": "node scripts/license/check-licenses.mjs",
+    "package:mac": "pnpm --filter @ucs/desktop package:mac",
+    "package:windows": "pnpm --filter @ucs/desktop package:windows"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "eslint": "10.16.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

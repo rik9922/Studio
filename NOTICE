@@ -1,0 +1,9 @@
+Universal Creative Studio
+Copyright (c) 2026 Universal Creative Studio Contributors
+
+Core project license selection (MPL-2.0 vs Apache-2.0 vs AGPL-3.0) is tracked in
+docs/adr/ADR-012-open-source-license-strategy.md and remains pending final
+product-owner/legal review prior to public release.
+
+This software includes third-party open-source components documented in
+THIRD_PARTY_NOTICES.md.

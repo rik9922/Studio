@@ -1,0 +1,460 @@
+/* ============================================================================
+ * Universal Creative Studio — Desktop Shell & 4-Zone Workspace Layout
+ * Strictly consumes centralized semantic tokens from @ucs/design-system (§34.2)
+ * ============================================================================ */
+
+.studio-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--ucs-color-canvas);
+  color: var(--ucs-color-text-primary);
+}
+
+/* Top Application Bar (§24.4) */
+.studio-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-3);
+  height: 46px;
+  padding: 0 var(--ucs-space-4);
+  background: var(--ucs-color-surface-elevated);
+  border-bottom: 1px solid var(--ucs-color-border);
+  z-index: var(--ucs-z-topbar);
+  flex-shrink: 0;
+}
+
+.studio-topbar__left,
+.studio-topbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--ucs-space-2);
+  min-width: 0;
+}
+
+.studio-topbar__brand {
+  font-size: var(--ucs-text-ui-label);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ucs-color-text-primary);
+}
+
+.studio-topbar__crumb {
+  font-size: var(--ucs-text-ui-label);
+  color: var(--ucs-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Welcome & Home Surfaces */
+.studio-page {
+  flex: 1;
+  overflow: auto;
+  padding: var(--ucs-space-8) var(--ucs-space-6);
+}
+
+.studio-page__container {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-6);
+}
+
+.studio-card {
+  background: var(--ucs-color-surface-elevated);
+  border: 1px solid var(--ucs-color-border);
+  border-radius: var(--ucs-radius-md);
+  padding: var(--ucs-space-5);
+  box-shadow: var(--ucs-shadow-sm);
+}
+
+.studio-card__title {
+  margin: 0 0 var(--ucs-space-2) 0;
+  font-size: var(--ucs-text-section-title);
+  font-weight: 600;
+}
+
+.studio-card__subtitle {
+  margin: 0 0 var(--ucs-space-4) 0;
+  font-size: var(--ucs-text-ui-label);
+  color: var(--ucs-color-text-secondary);
+}
+
+.studio-hero__title {
+  margin: 0;
+  font-family: var(--ucs-font-book);
+  font-size: var(--ucs-text-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.studio-hero__lead {
+  margin: var(--ucs-space-2) 0 0 0;
+  font-size: var(--ucs-text-body);
+  color: var(--ucs-color-text-secondary);
+  max-width: 68ch;
+}
+
+.studio-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ucs-space-3);
+  flex-wrap: wrap;
+}
+
+.studio-row--between {
+  justify-content: space-between;
+}
+
+.studio-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-3);
+}
+
+.studio-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--ucs-space-4);
+}
+
+.studio-mono {
+  font-family: var(--ucs-font-code);
+  font-size: var(--ucs-text-code);
+  word-break: break-all;
+}
+
+/* Recent Projects List */
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-2);
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-4);
+  padding: var(--ucs-space-3) var(--ucs-space-4);
+  border: 1px solid var(--ucs-color-border);
+  border-radius: var(--ucs-radius-md);
+  background: var(--ucs-color-surface-elevated);
+}
+
+.recent-item:hover {
+  border-color: var(--ucs-color-border-strong);
+}
+
+.recent-item__meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-1);
+  min-width: 0;
+}
+
+.recent-item__title {
+  font-size: var(--ucs-text-body);
+  font-weight: 600;
+  color: var(--ucs-color-text-primary);
+}
+
+.recent-item__path {
+  font-family: var(--ucs-font-code);
+  font-size: var(--ucs-text-caption);
+  color: var(--ucs-color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 4-Zone Resizable Workspace (§14.2, §24.4) */
+.workspace-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--ucs-color-surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.workspace-panel--left {
+  border-right: 1px solid var(--ucs-color-border);
+}
+
+.workspace-panel--right {
+  border-left: 1px solid var(--ucs-color-border);
+}
+
+.workspace-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--ucs-space-2) var(--ucs-space-3);
+  border-bottom: 1px solid var(--ucs-color-border);
+  font-size: var(--ucs-text-caption);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ucs-color-text-secondary);
+}
+
+.workspace-panel__content {
+  flex: 1;
+  overflow: auto;
+  padding: var(--ucs-space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-3);
+}
+
+.workspace-resizer {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background var(--ucs-duration-fast) var(--ucs-ease-standard);
+}
+
+.workspace-resizer:hover,
+.workspace-resizer:focus-visible {
+  background: var(--ucs-color-accent-subtle);
+}
+
+.workspace-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--ucs-color-canvas);
+}
+
+/* Multi-Document Tab Strip (UCS-SHELL-003) */
+.workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--ucs-space-1) var(--ucs-space-2) 0;
+  background: var(--ucs-color-surface);
+  border-bottom: 1px solid var(--ucs-color-border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ucs-space-2);
+  padding: 6px var(--ucs-space-3);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--ucs-radius-sm) var(--ucs-radius-sm) 0 0;
+  background: transparent;
+  color: var(--ucs-color-text-secondary);
+  font-size: var(--ucs-text-ui-label);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.workspace-tab--active {
+  background: var(--ucs-color-surface-elevated);
+  border-color: var(--ucs-color-border);
+  color: var(--ucs-color-text-primary);
+  font-weight: 600;
+}
+
+.workspace-tab__close {
+  border: none;
+  background: transparent;
+  color: var(--ucs-color-text-muted);
+  cursor: pointer;
+  padding: 0 3px;
+  border-radius: var(--ucs-radius-sm);
+  font-size: var(--ucs-text-caption);
+}
+
+.workspace-tab__close:hover {
+  background: var(--ucs-color-surface-hover);
+  color: var(--ucs-color-text-primary);
+}
+
+.workspace-surface {
+  flex: 1;
+  overflow: auto;
+  padding: var(--ucs-space-6);
+}
+
+.workspace-surface__paper {
+  max-width: 780px;
+  margin: 0 auto;
+  background: var(--ucs-color-surface-elevated);
+  border: 1px solid var(--ucs-color-border);
+  border-radius: var(--ucs-radius-md);
+  padding: var(--ucs-space-6);
+  box-shadow: var(--ucs-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-5);
+}
+
+/* Navigator Tree Items */
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-2);
+  width: 100%;
+  text-align: left;
+  padding: 6px var(--ucs-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ucs-radius-sm);
+  background: transparent;
+  color: var(--ucs-color-text-primary);
+  font-size: var(--ucs-text-ui-label);
+  cursor: pointer;
+}
+
+.nav-item:hover {
+  background: var(--ucs-color-surface-hover);
+}
+
+.nav-item--active {
+  background: var(--ucs-color-accent-subtle);
+  border-color: var(--ucs-color-accent);
+  color: var(--ucs-color-accent);
+  font-weight: 600;
+}
+
+/* Inspector Key-Value List */
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-2);
+  margin: 0;
+}
+
+.kv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: var(--ucs-space-2);
+  border-bottom: 1px solid var(--ucs-color-border);
+}
+
+.kv-row dt {
+  font-size: var(--ucs-text-caption);
+  color: var(--ucs-color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.kv-row dd {
+  margin: 0;
+  font-size: var(--ucs-text-ui-label);
+  color: var(--ucs-color-text-primary);
+  word-break: break-word;
+}
+
+/* Bottom Status Area (§14.2, §24.4) */
+.studio-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-4);
+  height: 30px;
+  padding: 0 var(--ucs-space-4);
+  background: var(--ucs-color-surface);
+  border-top: 1px solid var(--ucs-color-border);
+  font-size: var(--ucs-text-caption);
+  color: var(--ucs-color-text-secondary);
+  flex-shrink: 0;
+}
+
+.studio-statusbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--ucs-space-3);
+}
+
+/* Command Palette (UCS-SHELL-006) */
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--ucs-color-overlay);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10vh;
+  z-index: var(--ucs-z-palette);
+}
+
+.palette-box {
+  width: 100%;
+  max-width: 560px;
+  background: var(--ucs-color-surface-elevated);
+  border: 1px solid var(--ucs-color-border-strong);
+  border-radius: var(--ucs-radius-lg);
+  box-shadow: var(--ucs-shadow-lg);
+  overflow: hidden;
+}
+
+.palette-input {
+  width: 100%;
+  padding: var(--ucs-space-3) var(--ucs-space-4);
+  border: none;
+  border-bottom: 1px solid var(--ucs-color-border);
+  background: var(--ucs-color-surface-elevated);
+  font-size: var(--ucs-text-body);
+}
+
+.palette-list {
+  max-height: 340px;
+  overflow: auto;
+  padding: var(--ucs-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-3);
+  width: 100%;
+  padding: var(--ucs-space-2) var(--ucs-space-3);
+  border: none;
+  border-radius: var(--ucs-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-size: var(--ucs-text-ui-label);
+}
+
+.palette-item--selected,
+.palette-item:hover {
+  background: var(--ucs-color-selection);
+}
+
+.palette-shortcut {
+  font-family: var(--ucs-font-code);
+  font-size: var(--ucs-text-caption);
+  color: var(--ucs-color-text-muted);
+}
+
+/* Global Banner Wrapper */
+.studio-banner-wrap {
+  padding: var(--ucs-space-2) var(--ucs-space-4) 0;
+  flex-shrink: 0;
+}

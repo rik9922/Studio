@@ -1,12 +1,12 @@
 ---
 gsd_state_version: '1.0'
-status: ready
+status: in_progress
 progress:
   total_phases: 4
   completed_phases: 1
-  total_plans: 2
-  completed_plans: 2
-  percent: 25
+  total_plans: 3
+  completed_plans: 3
+  percent: 45
 ---
 
 # Project State
@@ -16,21 +16,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-05)
 
 **Core value:** Creators retain full local ownership and portable, non-destructive control over their structured manuscripts, assets, and validated publishing outputs without requiring any cloud account, network connection, or paid infrastructure.
-**Current focus:** Phase 2 — M1 / Stage 1 Desktop Shell & Portable Project Package (ready for `/gsd-plan-phase 2`)
+**Current focus:** Phase 2 — M1 / Stage 1 Desktop Shell & Portable Project Package (implemented & verified on macOS; awaiting GitHub Actions `windows-latest` CI run to close cross-platform exit gate)
 
 ## Current Position
 
 Phase: 2 of 4 (M1 / Stage 1 — Desktop Shell & Portable Project Package)
-Plan: 0 of TBD in current phase (Phase 1 / M0 complete: 01-01 & 01-02)
-Status: M0 / Stage 0 complete (§0–§43 unified, POC-01..POC-07 verified, 16 ADRs recorded) — ready to plan M1
-Last activity: 2026-12-05 — Appended Spec §22–§43 verbatim, created ADR-016 reconciling §35 monorepo layout, aligned M0–M11 milestones
+Plan: 1 of 1 implemented on macOS (pending `windows-latest` CI verification)
+Status: M1 application shell, Daylight Studio Light/Dark/System/High-Contrast theme, 6 core packages, 39 unit/integration tests, Electron Playwright E2E suite, and macOS `.app` packaging passing on macOS; `windows-latest` CI workflow added
+Last activity: 2026-12-05 — Built, hardened, and verified M1 Desktop Shell & Portable Project Package across `apps/desktop` and 6 core `@ucs/*` packages (including macOS `electron-builder` packaging & fault-injection E2E)
 
-Progress: [███░░░░░░░] 25%
+Progress: [█████░░░░░] 45%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 2
+- Total plans completed: 3
 - Average duration: —
 - Total execution time: —
 
@@ -39,7 +39,7 @@ Progress: [███░░░░░░░] 25%
 | Phase | Plans | Total | Avg/Plan |
 |---|---|---|---|
 | Phase 1: M0 / Stage 0 | 2/2 | — | — |
-| Phase 2: M1 / Stage 1 | 0/TBD | — | — |
+| Phase 2: M1 / Stage 1 | 1/1 (macOS verified; Windows CI pending) | — | — |
 
 ## Accumulated Context
 
@@ -66,5 +66,5 @@ Progress: [███░░░░░░░] 25%
 ## Session Continuity
 
 Last session: 2026-12-05
-Stopped at: Phase 1 (M0 / Stage 0) complete — §0–§43 spec unified, 7 POC reports recorded, 16 ADRs tracked.
+Stopped at: Phase 2 (M1 / Stage 1) implemented & verified on macOS (build, lint, format, transitive license check, 39 unit/integration tests, 2-launch Electron E2E, and macOS `.app` packaging passing; awaiting `windows-latest` CI run).
 Resume file: .planning/ROADMAP.md

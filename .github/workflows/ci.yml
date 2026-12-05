@@ -1,0 +1,63 @@
+name: CI — Cross-Platform Quality Gates (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Build, Lint, Test & Electron E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint & architectural boundary checks
+        run: pnpm lint
+
+      - name: Formatting check
+        run: pnpm format:check
+
+      - name: Build all workspace packages and desktop shell
+        run: pnpm build
+
+      - name: Typecheck all packages
+        run: pnpm typecheck
+
+      - name: License compliance check (direct & transitive runtime deps)
+        run: pnpm license:check
+
+      - name: Unit & integration tests
+        run: pnpm test
+
+      - name: Electron desktop E2E & hardening smoke test
+        run: pnpm test:e2e
+
+      - name: Package unpacked macOS desktop bundle
+        if: runner.os == 'macOS'
+        run: pnpm package:mac
+
+      - name: Package unpacked Windows desktop bundle
+        if: runner.os == 'Windows'
+        run: pnpm package:windows

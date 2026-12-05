@@ -11,7 +11,7 @@ Milestone **v0.1.0** proves the complete end-to-end offline book path defined in
 - Decimal phases (e.g., 2.1): Urgent insertions if needed
 
 - [x] **Phase 1: M0 / Stage 0 — Discovery, Audit & Architecture Validation** - Complete repository audit, 98-row traceability matrix, 16 ADRs, POC-01..POC-07 benchmarks, and architecture freeze
-- [ ] **Phase 2: M1 / Stage 1 — Desktop Shell & Portable Project Package** - Hardened Electron shell, light-default design system, welcome/home/4-zone workspace, Workspace DB, and atomic portable project creation
+- [ ] **Phase 2: M1 / Stage 1 — Desktop Shell & Portable Project Package** - Hardened Electron shell, light-default design system, welcome/home/4-zone workspace, Workspace DB, and atomic portable project creation *(in progress: macOS verified; `windows-latest` CI pending)*
 - [ ] **Phase 3: M2–M4 / Stage 2 — Document Core, Writing Studio & Reliability Foundation** - Canonical `ManuscriptDocument` engine (ProseMirror), FTS5 search, transaction autosave & revisions, SHA-256 asset store, and backup/recovery
 - [ ] **Phase 4: M5–M7 / Stage 3 — Import, Edition Composition & Validated Publishing** - Non-destructive Markdown/DOCX importers, edition profiles, Paged.js PDF & EPUB 3 export + validation, and Journeys A–E across macOS & Windows
 

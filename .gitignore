@@ -12,7 +12,11 @@
 # Dependencies & build artifacts
 node_modules/
 dist/
+out/
+release/
 build/
+coverage/
+*.tsbuildinfo
 *.log
 .venv/
 __pycache__/

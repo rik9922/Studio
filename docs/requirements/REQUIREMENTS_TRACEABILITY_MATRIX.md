@@ -21,15 +21,15 @@
 
 | ID | Priority | Status | Stage | ADR / POC | Requirement | Acceptance Evidence |
 |---|---|---|---|---|---|---|
-| UCS-SHELL-001 | P0 | approved | Stage 1 | ADR-001 / POC-01 | Launch on supported macOS and Windows versions | CI/package smoke test on both OSes |
-| UCS-SHELL-002 | P0 | approved | Stage 1 | ADR-002 / POC-01 | Provide project dashboard and recent projects | E2E create/open/reopen test |
-| UCS-SHELL-003 | P0 | approved | Stage 1 | ADR-002 / POC-01 | Support multiple documents/tabs | E2E switch, close and restore tabs |
-| UCS-SHELL-004 | P0 | approved | Stage 1 | ADR-002 / POC-01 | Provide resizable navigator, editor and inspector regions | UI interaction test |
-| UCS-SHELL-005 | P0 | approved | Stage 1 | ADR-002 / POC-01 | Persist workspace layout locally | Restart restores layout |
-| UCS-SHELL-006 | P0 | approved | Stage 1 | ADR-002 / POC-01 | Provide command search and keyboard shortcuts | Keyboard-only workflow test |
+| UCS-SHELL-001 | P0 | in_progress | Stage 1 | ADR-001 / POC-01 | Launch on supported macOS and Windows versions | CI/package smoke test on both OSes (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-SHELL-002 | P0 | in_progress | Stage 1 | ADR-002 / POC-01 | Provide project dashboard and recent projects | E2E create/open/reopen test (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-SHELL-003 | P0 | in_progress | Stage 1 | ADR-002 / POC-01 | Support multiple documents/tabs | E2E switch, close and restore tabs (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-SHELL-004 | P0 | in_progress | Stage 1 | ADR-002 / POC-01 | Provide resizable navigator, editor and inspector regions | UI interaction test (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-SHELL-005 | P0 | in_progress | Stage 1 | ADR-002 / POC-01 | Persist workspace layout locally | Restart restores layout (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-SHELL-006 | P0 | in_progress | Stage 1 | ADR-002 / POC-01 | Provide command search and keyboard shortcuts | Keyboard-only workflow test (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
 | UCS-SHELL-007 | P1 | proposed | Stage 2+ | ADR-002 | Support multiple named workspace layouts | Save, switch and restore layouts |
 | UCS-SHELL-008 | P1 | proposed | Stage 2+ | ADR-001 | Support multi-monitor window arrangements | Manual and automated window test |
-| UCS-SHELL-009 | P1 | proposed | Stage 1+ | ADR-002 | Support configurable light/dark/system themes | Visual regression and contrast checks |
+| UCS-SHELL-009 | P1 | in_progress | Stage 1+ | ADR-002 | Support configurable light/dark/system themes | Automated WCAG contrast & CSS cascade tests (`packages/design-system/tests/theme.test.ts`), SQLite/IPC persistence tests, and Electron E2E persistence check (awaiting `windows-latest` CI for `verified`) |
 | UCS-SHELL-010 | P1 | proposed | Stage 1+ | ADR-002 | Respect OS reduced-motion preferences | Automated preference test |
 | UCS-SHELL-011 | P2 | proposed | Stage 8 | ADR-011 | Allow user-defined toolbars and commands | Extension/command integration test |
 
@@ -39,9 +39,9 @@
 
 | ID | Priority | Status | Stage | ADR / POC | Requirement | Acceptance Evidence |
 |---|---|---|---|---|---|---|
-| UCS-PROJ-001 | P0 | approved | Stage 1 | ADR-004 / POC-07 | Create, open, rename, duplicate and archive projects | Project lifecycle E2E |
-| UCS-PROJ-002 | P0 | approved | Stage 1 | ADR-004, ADR-005 / POC-07 | Store project metadata and schema version | Schema validation |
-| UCS-PROJ-003 | P0 | approved | Stage 1 | ADR-004, ADR-005 / POC-07 | Organize project documents and assets | CRUD integration test |
+| UCS-PROJ-001 | P0 | in_progress | Stage 1 | ADR-004 / POC-07 | Create, open, rename, duplicate and archive projects | Project lifecycle E2E (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-PROJ-002 | P0 | in_progress | Stage 1 | ADR-004, ADR-005 / POC-07 | Store project metadata and schema version | Schema validation (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
+| UCS-PROJ-003 | P0 | in_progress | Stage 1 | ADR-004, ADR-005 / POC-07 | Organize project documents and assets | CRUD integration test (macOS verified in `docs/testing/M1_MILESTONE_REPORT.md`; awaiting `windows-latest` CI for `verified`) |
 | UCS-PROJ-004 | P0 | approved | Stage 1 / Stage 3 | ADR-004 / POC-07 | Export a complete portable project archive | Archive round-trip test |
 | UCS-PROJ-005 | P0 | approved | Stage 1 / Stage 3 | ADR-004, ADR-005 / POC-07 | Restore project from backup | Restore integrity test |
 | UCS-PROJ-006 | P1 | proposed | Stage 2+ | ADR-004 | Support project templates | Template instantiation test |

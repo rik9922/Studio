@@ -8,18 +8,18 @@
 
 ### Application Shell & Workspace (`UCS-SHELL-*`)
 
-- [ ] **UCS-SHELL-001**: Launch on supported macOS and Windows versions
-- [ ] **UCS-SHELL-002**: Provide project dashboard and recent projects
-- [ ] **UCS-SHELL-003**: Support multiple documents/tabs
-- [ ] **UCS-SHELL-004**: Provide resizable navigator, editor and inspector regions
-- [ ] **UCS-SHELL-005**: Persist workspace layout locally
-- [ ] **UCS-SHELL-006**: Provide command search and keyboard shortcuts
+- [ ] **UCS-SHELL-001**: Launch on supported macOS and Windows versions *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-SHELL-002**: Provide project dashboard and recent projects *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-SHELL-003**: Support multiple documents/tabs *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-SHELL-004**: Provide resizable navigator, editor and inspector regions *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-SHELL-005**: Persist workspace layout locally *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-SHELL-006**: Provide command search and keyboard shortcuts *(macOS verified; awaiting `windows-latest` CI)*
 
 ### Project Management (`UCS-PROJ-*`)
 
-- [ ] **UCS-PROJ-001**: Create, open, rename, duplicate and archive projects
-- [ ] **UCS-PROJ-002**: Store project metadata and schema version
-- [ ] **UCS-PROJ-003**: Organize project documents and assets
+- [ ] **UCS-PROJ-001**: Create, open, rename, duplicate and archive projects *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-PROJ-002**: Store project metadata and schema version *(macOS verified; awaiting `windows-latest` CI)*
+- [ ] **UCS-PROJ-003**: Organize project documents and assets *(macOS verified; awaiting `windows-latest` CI)*
 - [ ] **UCS-PROJ-004**: Export a complete portable project archive
 - [ ] **UCS-PROJ-005**: Restore project from backup
 
@@ -75,10 +75,10 @@ Tracked in [REQUIREMENTS_TRACEABILITY_MATRIX.md](../docs/requirements/REQUIREMEN
 
 | Requirement Group | Roadmap Phase | Status |
 |---|---|---|
-| Stage 0 Validation (POC-01..07, ADRs, Audit) | Phase 1: Stage 0 — Product & Architecture Validation | In Progress |
-| `UCS-SHELL-001..006`, `UCS-PROJ-001..005` | Phase 2: Stage 1 — Desktop Foundation | Pending |
-| `UCS-DOC-001..008`, `UCS-ASSET-001..005` | Phase 3: Stage 2 — Writing Studio | Pending |
-| `UCS-IO-001..006` (plus Journeys A–E) | Phase 4: Stage 3 — Import & Publishing | Pending |
+| Stage 0 Validation (POC-01..07, ADRs, Audit) | Phase 1: M0 / Stage 0 — Discovery, Audit & Architecture Validation | Complete |
+| `UCS-SHELL-001..006`, `UCS-PROJ-001..003` | Phase 2: M1 / Stage 1 — Desktop Shell & Portable Project Package | In Progress (macOS verified; `windows-latest` CI pending) |
+| `UCS-DOC-001..008`, `UCS-ASSET-001..005`, `UCS-PROJ-004..005` | Phase 3: M2–M4 / Stage 2 — Document Core, Writing Studio & Reliability Foundation | Pending |
+| `UCS-IO-001..006` (plus Journeys A–E) | Phase 4: M5–M7 / Stage 3 — Import, Edition Composition & Validated Publishing | Pending |
 
 **Coverage:**
 - v0.1.0 P0 requirements: 30 total

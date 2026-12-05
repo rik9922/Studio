@@ -1,0 +1,41 @@
+{
+  "name": "@ucs/desktop",
+  "version": "0.1.0",
+  "description": "Universal Creative Studio — offline-first desktop creative-production studio",
+  "author": "Universal Creative Studio Contributors",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main/index.cjs",
+  "scripts": {
+    "dev": "pnpm build:main && vite",
+    "build:main": "node scripts/build-electron.mjs",
+    "build:renderer": "vite build",
+    "build": "pnpm build:main && pnpm build:renderer",
+    "start": "pnpm build && electron .",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "package:mac": "pnpm build && electron-builder --config ../../electron-builder.yml --mac --dir",
+    "package:windows": "pnpm build && electron-builder --config ../../electron-builder.yml --win --dir"
+  },
+  "dependencies": {
+    "@ucs/application": "workspace:*",
+    "@ucs/contracts": "workspace:*",
+    "@ucs/design-system": "workspace:*",
+    "@ucs/domain": "workspace:*",
+    "@ucs/persistence-sqlite": "workspace:*",
+    "@ucs/project-format": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
+    "vite": "8.4.1"
+  }
+}
