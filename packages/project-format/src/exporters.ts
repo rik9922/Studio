@@ -1,11 +1,12 @@
 import type {
+  CompositionPage,
   EditionProfile,
   ExportValidationReport,
   ManuscriptDocument,
   ManuscriptNode,
   ProjectManifest,
 } from '@ucs/contracts';
-import { escapeXml, sanitizeLinkHref } from '@ucs/domain';
+import { escapeHtml, escapeXml, sanitizeLinkHref } from '@ucs/domain';
 import { renderManuscriptToPagedHtml, type EpubAssetFile } from './publishing.js';
 import { createZipBuffer, readZipBuffer, type ZipInputEntry } from './zip.js';
 
@@ -438,4 +439,74 @@ export function validateDocxArchive(docxBuffer: Buffer): ExportValidationReport 
     checks,
     warnings: [],
   };
+}
+
+export function renderCompositionPagesToHtml(params: {
+  pages: readonly CompositionPage[];
+  manifest: ProjectManifest;
+  assetDataUrls: Map<string, string>;
+}): string {
+  const { pages, manifest, assetDataUrls } = params;
+  const firstPage = pages[0];
+  const widthMm = firstPage?.widthMm ?? 152.4;
+  const heightMm = firstPage?.heightMm ?? 228.6;
+
+  const pageDivs = pages
+    .map((page) => {
+      const framesHtml = page.frames
+        .filter((f) => f.visible)
+        .sort((a, b) => a.zIndex - b.zIndex)
+        .map((frame) => {
+          const baseStyle = [
+            'position:absolute',
+            `left:${frame.xMm}mm`,
+            `top:${frame.yMm}mm`,
+            `width:${frame.widthMm}mm`,
+            `height:${frame.heightMm}mm`,
+            `z-index:${frame.zIndex}`,
+            'box-sizing:border-box',
+            'overflow:hidden',
+            ...(frame.fillColor ? [`background:${escapeHtml(frame.fillColor)}`] : []),
+            ...(frame.strokeColor && frame.frameType === 'shape'
+              ? [`border:0.3mm solid ${escapeHtml(frame.strokeColor)}`]
+              : []),
+          ].join(';');
+
+          if (frame.frameType === 'image') {
+            const url = frame.assetId ? assetDataUrls.get(frame.assetId) : undefined;
+            return `<div style="${baseStyle}">${
+              url
+                ? `<img src="${url}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+                : ''
+            }</div>`;
+          }
+
+          if (frame.frameType === 'shape') {
+            return `<div style="${baseStyle}"></div>`;
+          }
+
+          const textStyle = `${baseStyle};font-size:${frame.fontSizePt}pt;line-height:1.38;column-count:${frame.columns};column-gap:4mm;white-space:pre-wrap;`;
+          return `<div style="${textStyle}">${escapeHtml(frame.textContent ?? '')}</div>`;
+        })
+        .join('\n');
+
+      return `<section class="comp-print-page" style="position:relative;width:${page.widthMm}mm;height:${page.heightMm}mm;margin:0 auto;background:#ffffff;color:#111827;overflow:hidden;page-break-after:always;">${framesHtml}</section>`;
+    })
+    .join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="${escapeHtml(manifest.language)}">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(manifest.title)} — Composed Edition</title>
+  <style>
+    @page { size: ${widthMm}mm ${heightMm}mm; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #ffffff; font-family: Georgia, serif; }
+    .comp-print-page:last-child { page-break-after: auto; }
+  </style>
+</head>
+<body>
+${pageDivs}
+</body>
+</html>`;
 }

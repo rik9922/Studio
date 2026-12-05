@@ -72,6 +72,13 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
 
       await page.getByTestId('comp-add-text-btn').click();
       await page.waitForSelector('[data-testid="comp-frame-0"]');
+
+      // Verify Undo/Redo on Composition Canvas
+      await page.getByTestId('comp-undo-btn').click();
+      expect(await page.locator('[data-testid="comp-frame-0"]').count()).toBe(0);
+      await page.getByTestId('comp-redo-btn').click();
+      await page.waitForSelector('[data-testid="comp-frame-0"]');
+
       await page.getByTestId('comp-save-frames-btn').click();
       await page.waitForFunction(() =>
         (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
@@ -83,6 +90,13 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
       await page.waitForSelector('[data-testid="composition-preflight-panel"]');
       expect(await page.getByTestId('composition-preflight-panel').textContent()).toContain(
         'Geometry Valid',
+      );
+
+      await page.getByTestId('comp-export-pdf-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
+          'Exported Composed PDF',
+        ),
       );
 
       // 4. Open Publish & Preview -> create & delete edition profile -> export HTML, Markdown, DOCX
@@ -103,6 +117,17 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
         ) as HTMLSelectElement | null;
         return (select?.options.length ?? 0) === 1;
       });
+
+      await page.getByTestId('publish-preview-btn').click();
+      await page.waitForSelector('[data-testid="publish-device-switcher"]');
+      await page.getByTestId('device-kindle-btn').click();
+      expect(await page.getByTestId('publish-device-frame').getAttribute('class')).toContain(
+        'ucs-device-frame--kindle',
+      );
+      await page.getByTestId('publish-style-select').selectOption('editorial');
+      expect(await page.getByTestId('publish-device-frame').getAttribute('class')).toContain(
+        'ucs-book-style--editorial',
+      );
 
       await page.getByTestId('publish-export-html-btn').click();
       await page.waitForFunction(() =>

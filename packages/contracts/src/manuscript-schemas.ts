@@ -144,6 +144,21 @@ export const RevisionSummarySchema = z.object({
 });
 export type RevisionSummary = z.infer<typeof RevisionSummarySchema>;
 
+export const TextDiffLineSchema = z.object({
+  kind: z.enum(['same', 'added', 'removed']),
+  text: z.string(),
+});
+export type TextDiffLine = z.infer<typeof TextDiffLineSchema>;
+
+export const RevisionCompareResultSchema = z.object({
+  revisionId: z.string().min(1),
+  revisionNumber: z.number().int().positive(),
+  beforeWords: z.number().int().nonnegative(),
+  afterWords: z.number().int().nonnegative(),
+  lines: z.array(TextDiffLineSchema),
+});
+export type RevisionCompareResult = z.infer<typeof RevisionCompareResultSchema>;
+
 // ============================================================================
 // Assets & Integrity Audit (M4 / UCS-ASSET-001..005)
 // ============================================================================

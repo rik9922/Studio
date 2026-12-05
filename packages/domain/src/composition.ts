@@ -9,12 +9,85 @@ import type {
  * Pure domain helpers for Composition Studio (M6 / ADR-008):
  * Grid snapping, geometric overlap collision, margin/bleed bounds checking, and text-overflow estimation.
  */
+export interface SmartSnapGuide {
+  orientation: 'vertical' | 'horizontal';
+  positionMm: number;
+}
+
 export function snapMmToGrid(valueMm: number, gridStepMm: number): number {
   if (!Number.isFinite(gridStepMm) || gridStepMm <= 0) {
     return Math.round(valueMm * 100) / 100;
   }
   const snapped = Math.round(valueMm / gridStepMm) * gridStepMm;
   return Math.round(snapped * 100) / 100;
+}
+
+export function computeSmartSnapGuides(
+  moving: { xMm: number; yMm: number; widthMm: number; heightMm: number },
+  siblings: ReadonlyArray<{
+    id: string;
+    xMm: number;
+    yMm: number;
+    widthMm: number;
+    heightMm: number;
+  }>,
+  pageWidthMm: number,
+  pageHeightMm: number,
+  thresholdMm = 2.5,
+): { xMm: number; yMm: number; guides: SmartSnapGuide[] } {
+  const xTargets: number[] = [pageWidthMm / 2];
+  const yTargets: number[] = [pageHeightMm / 2];
+  for (const sib of siblings) {
+    xTargets.push(sib.xMm, sib.xMm + sib.widthMm / 2, sib.xMm + sib.widthMm);
+    yTargets.push(sib.yMm, sib.yMm + sib.heightMm / 2, sib.yMm + sib.heightMm);
+  }
+
+  let bestX = moving.xMm;
+  let bestXDist = thresholdMm + 0.001;
+  let snappedXLine: number | null = null;
+  const movingXEdges = [
+    { offset: 0, val: moving.xMm },
+    { offset: moving.widthMm / 2, val: moving.xMm + moving.widthMm / 2 },
+    { offset: moving.widthMm, val: moving.xMm + moving.widthMm },
+  ];
+  for (const edge of movingXEdges) {
+    for (const target of xTargets) {
+      const dist = Math.abs(edge.val - target);
+      if (dist < bestXDist) {
+        bestXDist = dist;
+        bestX = Math.round((target - edge.offset) * 100) / 100;
+        snappedXLine = target;
+      }
+    }
+  }
+
+  let bestY = moving.yMm;
+  let bestYDist = thresholdMm + 0.001;
+  let snappedYLine: number | null = null;
+  const movingYEdges = [
+    { offset: 0, val: moving.yMm },
+    { offset: moving.heightMm / 2, val: moving.yMm + moving.heightMm / 2 },
+    { offset: moving.heightMm, val: moving.yMm + moving.heightMm },
+  ];
+  for (const edge of movingYEdges) {
+    for (const target of yTargets) {
+      const dist = Math.abs(edge.val - target);
+      if (dist < bestYDist) {
+        bestYDist = dist;
+        bestY = Math.round((target - edge.offset) * 100) / 100;
+        snappedYLine = target;
+      }
+    }
+  }
+
+  const guides: SmartSnapGuide[] = [];
+  if (snappedXLine !== null) {
+    guides.push({ orientation: 'vertical', positionMm: Math.round(snappedXLine * 100) / 100 });
+  }
+  if (snappedYLine !== null) {
+    guides.push({ orientation: 'horizontal', positionMm: Math.round(snappedYLine * 100) / 100 });
+  }
+  return { xMm: bestX, yMm: bestY, guides };
 }
 
 function framesOverlap(a: CompositionFrame, b: CompositionFrame): boolean {

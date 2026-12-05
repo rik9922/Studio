@@ -148,3 +148,10 @@ export const CompositionPreflightPayloadSchema = z
     projectId: z.string().min(1).max(128),
   })
   .strict();
+
+export const CompositionExportPdfPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    outputPath: z.string().min(1).max(2048).optional(),
+  })
+  .strict();

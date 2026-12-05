@@ -12,6 +12,7 @@ import type {
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
 import { sanitizeLinkHref } from '@ucs/domain';
+import { BookOpen, Smartphone, Tablet } from 'lucide-react';
 import { invokeCommand } from '../ipc-client.js';
 
 interface PublishStudioViewProps {
@@ -169,6 +170,11 @@ export function PublishStudioView({
   const [previewDoc, setPreviewDoc] = useState<DocumentContentResult | null>(null);
   const [previewAssets, setPreviewAssets] = useState<Record<string, string>>({});
   const [previewPages, setPreviewPages] = useState<number>(1);
+  const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
+  const [previewDevice, setPreviewDevice] = useState<'print' | 'kindle' | 'tablet' | 'phone'>(
+    'print',
+  );
+  const [bookStyle, setBookStyle] = useState<'classic' | 'modern' | 'editorial'>('classic');
   const [zoom, setZoom] = useState<'75' | '100' | '115'>('100');
   const [status, setStatus] = useState<{
     tone: 'success' | 'warning' | 'danger';
@@ -684,13 +690,65 @@ export function PublishStudioView({
 
           {previewDoc && activeProfile ? (
             <section className="studio-card studio-stack" data-testid="page-preview-panel">
-              <div className="studio-row studio-row--between">
-                <div className="studio-row">
-                  <strong>Paginated Book Preview</strong>
+              <div className="studio-toolbar">
+                <div className="studio-toolbar__group">
+                  <strong>Live Book Preview</strong>
                   <Badge tone="info">{TRIM_LABELS[activeProfile.config.trimSize]}</Badge>
                   <Badge tone="neutral">~{previewPages} pages</Badge>
                 </div>
-                <div className="studio-row">
+
+                <div className="studio-toolbar__group" data-testid="publish-device-switcher">
+                  <Button
+                    size="sm"
+                    variant={previewDevice === 'print' ? 'primary' : 'ghost'}
+                    onClick={() => setPreviewDevice('print')}
+                    data-testid="device-print-btn"
+                  >
+                    <BookOpen size={13} style={{ marginRight: 4 }} />
+                    Print
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={previewDevice === 'kindle' ? 'primary' : 'ghost'}
+                    onClick={() => setPreviewDevice('kindle')}
+                    data-testid="device-kindle-btn"
+                  >
+                    <Tablet size={13} style={{ marginRight: 4 }} />
+                    Kindle
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={previewDevice === 'tablet' ? 'primary' : 'ghost'}
+                    onClick={() => setPreviewDevice('tablet')}
+                  >
+                    Tablet
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={previewDevice === 'phone' ? 'primary' : 'ghost'}
+                    onClick={() => setPreviewDevice('phone')}
+                    data-testid="device-phone-btn"
+                  >
+                    <Smartphone size={13} style={{ marginRight: 4 }} />
+                    Phone
+                  </Button>
+
+                  <span className="studio-toolbar__divider" aria-hidden="true" />
+
+                  <select
+                    aria-label="Book Style Preset"
+                    className="ucs-select"
+                    value={bookStyle}
+                    onChange={(e) =>
+                      setBookStyle(e.target.value as 'classic' | 'modern' | 'editorial')
+                    }
+                    data-testid="publish-style-select"
+                  >
+                    <option value="classic">Style: Classic Literary</option>
+                    <option value="modern">Style: Modern Clean</option>
+                    <option value="editorial">Style: Editorial</option>
+                  </select>
+
                   <Button
                     size="sm"
                     variant={zoom === '75' ? 'primary' : 'ghost'}
@@ -715,49 +773,100 @@ export function PublishStudioView({
                 </div>
               </div>
 
-              <div className="ucs-preview-stage">
-                <div
-                  className={`ucs-preview-sheet ucs-preview-sheet--${activeProfile.config.fontFamily} ucs-preview-sheet--zoom-${zoom}`}
-                >
-                  {activeProfile.config.runningHeader ? (
-                    <div className="ucs-preview-running-header">{manifest.title}</div>
-                  ) : null}
+              {(() => {
+                const blocksPerPage = Math.max(
+                  1,
+                  Math.ceil(previewDoc.document.content.length / Math.max(1, previewPages)),
+                );
+                const pageSliceCount = Math.max(
+                  1,
+                  Math.ceil(previewDoc.document.content.length / blocksPerPage),
+                );
+                const safePageIdx = Math.min(previewPageIndex, pageSliceCount - 1);
+                const visibleNodes = previewDoc.document.content.slice(
+                  safePageIdx * blocksPerPage,
+                  (safePageIdx + 1) * blocksPerPage,
+                );
+                return (
+                  <div className="ucs-preview-stage">
+                    <div
+                      className={`ucs-device-frame ucs-device-frame--${previewDevice} ucs-book-style--${bookStyle}`}
+                      data-testid="publish-device-frame"
+                    >
+                      <div
+                        className={`ucs-preview-sheet ucs-preview-sheet--${activeProfile.config.fontFamily} ucs-preview-sheet--zoom-${zoom}`}
+                      >
+                        {activeProfile.config.runningHeader ? (
+                          <div className="ucs-preview-running-header">{manifest.title}</div>
+                        ) : null}
 
-                  {activeProfile.config.includeTitlePage ? (
-                    <div className="ucs-preview-titlepage">
-                      <h1>{manifest.title}</h1>
-                      {manifest.subtitle ? (
-                        <p className="ucs-preview-subtitle">{manifest.subtitle}</p>
-                      ) : null}
-                      {manifest.author ? (
-                        <p className="ucs-preview-author">{manifest.author}</p>
-                      ) : null}
-                      <span className="ucs-preview-edition-label">{activeProfile.name}</span>
+                        {safePageIdx === 0 && activeProfile.config.includeTitlePage ? (
+                          <div className="ucs-preview-titlepage">
+                            <h1>{manifest.title}</h1>
+                            {manifest.subtitle ? (
+                              <p className="ucs-preview-subtitle">{manifest.subtitle}</p>
+                            ) : null}
+                            {manifest.author ? (
+                              <p className="ucs-preview-author">{manifest.author}</p>
+                            ) : null}
+                            <span className="ucs-preview-edition-label">{activeProfile.name}</span>
+                          </div>
+                        ) : null}
+
+                        {safePageIdx === 0 &&
+                        activeProfile.config.includeToc &&
+                        previewDoc.outline.length > 0 ? (
+                          <div className="ucs-preview-toc">
+                            <h2>Contents</h2>
+                            <ol>
+                              {previewDoc.outline.map((item) => (
+                                <li key={item.id}>{item.text}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        ) : null}
+
+                        <div className="ucs-preview-body">
+                          {visibleNodes.map((node, idx) =>
+                            renderPreviewNode(node, `blk-${safePageIdx}-${idx}`, previewAssets),
+                          )}
+                        </div>
+
+                        {activeProfile.config.pageNumbers ? (
+                          <div className="ucs-preview-footer">{safePageIdx + 1}</div>
+                        ) : null}
+                      </div>
                     </div>
-                  ) : null}
 
-                  {activeProfile.config.includeToc && previewDoc.outline.length > 0 ? (
-                    <div className="ucs-preview-toc">
-                      <h2>Contents</h2>
-                      <ol>
-                        {previewDoc.outline.map((item) => (
-                          <li key={item.id}>{item.text}</li>
-                        ))}
-                      </ol>
-                    </div>
-                  ) : null}
-
-                  <div className="ucs-preview-body">
-                    {previewDoc.document.content.map((node, idx) =>
-                      renderPreviewNode(node, `blk-${idx}`, previewAssets),
-                    )}
+                    {pageSliceCount > 1 ? (
+                      <div
+                        className="studio-row"
+                        style={{ justifyContent: 'center', marginTop: '12px' }}
+                      >
+                        <Button
+                          size="sm"
+                          disabled={safePageIdx <= 0}
+                          onClick={() => setPreviewPageIndex((p) => Math.max(0, p - 1))}
+                        >
+                          ← Prev Sheet
+                        </Button>
+                        <span style={{ fontSize: '0.8125rem' }}>
+                          Sheet {safePageIdx + 1} / {pageSliceCount}
+                        </span>
+                        <Button
+                          size="sm"
+                          disabled={safePageIdx >= pageSliceCount - 1}
+                          onClick={() =>
+                            setPreviewPageIndex((p) => Math.min(pageSliceCount - 1, p + 1))
+                          }
+                        >
+                          Next Sheet →
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
-
-                  {activeProfile.config.pageNumbers ? (
-                    <div className="ucs-preview-footer">1</div>
-                  ) : null}
-                </div>
-              </div>
+                );
+              })()}
             </section>
           ) : null}
 

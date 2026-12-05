@@ -10,7 +10,7 @@ import {
 import { history, redo, undo } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
-import { EditorState } from 'prosemirror-state';
+import { EditorState, TextSelection } from 'prosemirror-state';
 import {
   addColumnAfter,
   addRowAfter,
@@ -70,6 +70,10 @@ export function ManuscriptEditor({
   const [imageCaption, setImageCaption] = useState('');
   const [activeMarks, setActiveMarks] = useState<Record<string, boolean>>({});
   const [inTable, setInTable] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [findStatus, setFindStatus] = useState('');
 
   const syncToolbarState = (state: EditorState) => {
     const { from, $from, to, empty } = state.selection;
@@ -339,6 +343,74 @@ export function ManuscriptEditor({
     onDirtyRef.current?.(false);
   };
 
+  const handleFindNext = () => {
+    const view = viewRef.current;
+    const needle = findQuery.trim().toLowerCase();
+    if (!view || !needle) return;
+    const ranges: Array<{ from: number; to: number }> = [];
+    view.state.doc.descendants((node, pos) => {
+      if (!node.isText || !node.text) return;
+      const lower = node.text.toLowerCase();
+      let idx = lower.indexOf(needle);
+      while (idx !== -1) {
+        ranges.push({ from: pos + idx, to: pos + idx + needle.length });
+        idx = lower.indexOf(needle, idx + needle.length);
+      }
+    });
+    if (ranges.length === 0) {
+      setFindStatus('0 matches');
+      return;
+    }
+    const afterCursor = ranges.find((r) => r.from >= view.state.selection.to) ?? ranges[0]!;
+    view.dispatch(
+      view.state.tr
+        .setSelection(TextSelection.create(view.state.doc, afterCursor.from, afterCursor.to))
+        .scrollIntoView(),
+    );
+    view.focus();
+    setFindStatus(`${ranges.length} match${ranges.length === 1 ? '' : 'es'}`);
+  };
+
+  const handleReplaceAll = async () => {
+    const view = viewRef.current;
+    const needle = findQuery;
+    if (!view || readOnly || !needle.trim()) return;
+    const lowerNeedle = needle.toLowerCase();
+    const matches: Array<{ from: number; to: number }> = [];
+    view.state.doc.descendants((node, pos) => {
+      if (!node.isText || !node.text) return;
+      const lower = node.text.toLowerCase();
+      let idx = lower.indexOf(lowerNeedle);
+      while (idx !== -1) {
+        matches.push({ from: pos + idx, to: pos + idx + needle.length });
+        idx = lower.indexOf(lowerNeedle, idx + needle.length);
+      }
+    });
+    if (matches.length === 0) {
+      setFindStatus('0 matches replaced');
+      return;
+    }
+    const tr = view.state.tr;
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const m = matches[i]!;
+      if (replaceText) {
+        tr.replaceWith(m.from, m.to, manuscriptSchema.text(replaceText));
+      } else {
+        tr.delete(m.from, m.to);
+      }
+    }
+    view.dispatch(tr);
+    view.focus();
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const canonical = pmDocToManuscript(view.state.doc);
+    await onSaveRef.current(projectId, documentId, canonical, false);
+    onDirtyRef.current?.(false);
+    setFindStatus(`Replaced ${matches.length} match${matches.length === 1 ? '' : 'es'}`);
+  };
+
   return (
     <div className="ucs-editor-shell" data-testid="manuscript-editor-shell">
       {!readOnly ? (
@@ -541,6 +613,14 @@ export function ManuscriptEditor({
           <div className="ucs-editor-toolbar__group" style={{ marginLeft: 'auto' }}>
             <Button
               size="sm"
+              variant={findOpen ? 'primary' : 'ghost'}
+              onClick={() => setFindOpen((prev) => !prev)}
+              data-testid="toolbar-find-btn"
+            >
+              Find / Replace
+            </Button>
+            <Button
+              size="sm"
               variant="ghost"
               onClick={() => runCommand(undo)}
               title="Undo (Cmd/Ctrl+Z)"
@@ -566,6 +646,53 @@ export function ManuscriptEditor({
               Save Revision
             </Button>
           </div>
+        </div>
+      ) : null}
+
+      {findOpen ? (
+        <div
+          className="studio-toolbar"
+          data-testid="editor-find-bar"
+          style={{ marginBottom: '8px' }}
+        >
+          <div className="studio-toolbar__group">
+            <input
+              aria-label="Find text in manuscript"
+              data-testid="editor-find-input"
+              className="ucs-input"
+              placeholder="Find…"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+            />
+            {!readOnly ? (
+              <input
+                aria-label="Replace text in manuscript"
+                data-testid="editor-replace-input"
+                className="ucs-input"
+                placeholder="Replace with…"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+              />
+            ) : null}
+            <Button size="sm" onClick={handleFindNext} data-testid="editor-find-next-btn">
+              Find Next
+            </Button>
+            {!readOnly ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={handleReplaceAll}
+                data-testid="editor-replace-all-btn"
+              >
+                Replace All
+              </Button>
+            ) : null}
+          </div>
+          {findStatus ? (
+            <span style={{ fontSize: '0.78rem', color: 'var(--ucs-color-text-secondary)' }}>
+              {findStatus}
+            </span>
+          ) : null}
         </div>
       ) : null}
 

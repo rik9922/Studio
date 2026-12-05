@@ -12,6 +12,9 @@ import {
   computeSlidingTextureWindow,
   extractPlainText,
 } from '@ucs/domain';
+import { Camera, RotateCcw } from 'lucide-react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { invokeCommand } from '../ipc-client.js';
 
 interface Preview3DViewProps {
@@ -26,25 +29,46 @@ type LightingPreset = 'daylight' | 'warm-editorial' | 'gallery-spot';
 
 const LIGHTING_PRESETS: Record<
   LightingPreset,
-  { label: string; bg: string; coverBg: string; coverInk: string }
+  {
+    label: string;
+    bgHex: number;
+    cssBg: string;
+    coverHex: string;
+    coverInk: string;
+    ambientIntensity: number;
+    keyHex: number;
+    keyIntensity: number;
+  }
 > = {
   daylight: {
     label: 'Daylight Studio',
-    bg: 'radial-gradient(circle at 50% 35%, #f8fafc 0%, #e2e8f0 100%)',
-    coverBg: 'linear-gradient(135deg, #1e293b 0%, #334155 100%)',
+    bgHex: 0xebeef2,
+    cssBg: 'radial-gradient(circle at 50% 35%, #f8fafc 0%, #e2e8f0 100%)',
+    coverHex: '#1e293b',
     coverInk: '#f8fafc',
+    ambientIntensity: 0.95,
+    keyHex: 0xffffff,
+    keyIntensity: 1.3,
   },
   'warm-editorial': {
     label: 'Warm Editorial',
-    bg: 'radial-gradient(circle at 40% 30%, #fef3c7 0%, #d6d3d1 100%)',
-    coverBg: 'linear-gradient(135deg, #78350f 0%, #451a03 100%)',
+    bgHex: 0xe6dfd3,
+    cssBg: 'radial-gradient(circle at 40% 30%, #fef3c7 0%, #d6d3d1 100%)',
+    coverHex: '#5c2808',
     coverInk: '#fef3c7',
+    ambientIntensity: 0.85,
+    keyHex: 0xffe4b5,
+    keyIntensity: 1.45,
   },
   'gallery-spot': {
     label: 'Gallery Dark Spot',
-    bg: 'radial-gradient(circle at 50% 30%, #1f2937 0%, #0d1015 100%)',
-    coverBg: 'linear-gradient(135deg, #2e2547 0%, #111318 100%)',
+    bgHex: 0x0d1015,
+    cssBg: 'radial-gradient(circle at 50% 30%, #1f2937 0%, #0d1015 100%)',
+    coverHex: '#2e2547',
     coverInk: '#f2f0ea',
+    ambientIntensity: 0.6,
+    keyHex: 0xfde68a,
+    keyIntensity: 1.75,
   },
 };
 
@@ -60,60 +84,125 @@ function paginatePlainText(text: string, charsPerPage = 700): string[] {
   return pages;
 }
 
-function renderPageCanvasDataUrl(params: {
+function drawCoverCanvas(params: {
   title: string;
-  bodyText: string;
-  pageNumber: number;
-  widthPx: number;
-  heightPx: number;
-}): string {
-  if (typeof document === 'undefined') return '';
+  subtitle?: string;
+  author?: string;
+  editionName: string;
+  bgColor: string;
+  inkColor: string;
+}): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
-  canvas.width = params.widthPx;
-  canvas.height = params.heightPx;
+  canvas.width = 512;
+  canvas.height = 768;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) return canvas;
 
-  ctx.fillStyle = '#faf8f4';
+  ctx.fillStyle = params.bgColor;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = '#e5e0d5';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
 
-  ctx.fillStyle = '#6b7280';
-  ctx.font = '11px Georgia, serif';
-  ctx.fillText(params.title.slice(0, 38), 22, 26);
+  ctx.strokeStyle = params.inkColor;
+  ctx.globalAlpha = 0.28;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(28, 28, canvas.width - 56, canvas.height - 56);
+  ctx.globalAlpha = 1;
 
-  ctx.fillStyle = '#1c1917';
-  ctx.font = '12px Georgia, serif';
-  const words = params.bodyText.split(/\s+/);
+  ctx.fillStyle = params.inkColor;
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText(params.editionName.toUpperCase().slice(0, 32), 54, 86);
+
+  ctx.font = 'bold 40px Georgia, serif';
+  const words = params.title.split(/\s+/);
   let line = '';
-  let y = 52;
-  const maxWidth = canvas.width - 44;
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (ctx.measureText(candidate).width > maxWidth && line) {
-      ctx.fillText(line, 22, y);
-      y += 17;
-      line = word;
-      if (y > canvas.height - 34) break;
+  let y = 210;
+  for (const w of words) {
+    const candidate = line ? `${line} ${w}` : w;
+    if (ctx.measureText(candidate).width > canvas.width - 108 && line) {
+      ctx.fillText(line, 54, y);
+      y += 48;
+      line = w;
     } else {
       line = candidate;
     }
   }
-  if (line && y <= canvas.height - 34) {
-    ctx.fillText(line, 22, y);
+  if (line) ctx.fillText(line, 54, y);
+
+  if (params.subtitle) {
+    ctx.globalAlpha = 0.82;
+    ctx.font = 'italic 22px Georgia, serif';
+    ctx.fillText(params.subtitle.slice(0, 44), 54, y + 44);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.font = '600 24px Georgia, serif';
+  ctx.fillText((params.author ?? 'Universal Creative Studio').slice(0, 36), 54, canvas.height - 74);
+  return canvas;
+}
+
+function drawPageCanvas(params: {
+  title: string;
+  bodyText: string;
+  pageNumber: number;
+}): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 768;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = '#faf8f4';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#dfd9ce';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '18px Georgia, serif';
+  ctx.fillText(params.title.slice(0, 38), 44, 52);
+
+  ctx.fillStyle = '#1c1917';
+  ctx.font = '21px Georgia, serif';
+  const words = params.bodyText.split(/\s+/);
+  let line = '';
+  let y = 104;
+  const maxWidth = canvas.width - 88;
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (ctx.measureText(candidate).width > maxWidth && line) {
+      ctx.fillText(line, 44, y);
+      y += 30;
+      line = word;
+      if (y > canvas.height - 72) break;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line && y <= canvas.height - 72) {
+    ctx.fillText(line, 44, y);
   }
 
   ctx.fillStyle = '#78716c';
-  ctx.font = '11px Georgia, serif';
-  ctx.fillText(`p. ${params.pageNumber}`, canvas.width / 2 - 12, canvas.height - 16);
+  ctx.font = '18px Georgia, serif';
+  ctx.fillText(`p. ${params.pageNumber}`, canvas.width / 2 - 22, canvas.height - 32);
+  return canvas;
+}
 
-  const url = canvas.toDataURL('image/png');
-  // Explicit cleanup of canvas backing memory
-  canvas.width = 0;
-  canvas.height = 0;
-  return url;
+function createCurvedPageGeometry(
+  width: number,
+  height: number,
+  curveStrength = 0.08,
+): THREE.PlaneGeometry {
+  const geom = new THREE.PlaneGeometry(width, height, 20, 1);
+  const pos = geom.attributes['position'] as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const norm = (x + width / 2) / width; // 0 at left -> 1 at right
+    const zOffset = Math.sin(norm * Math.PI) * curveStrength;
+    pos.setZ(i, zOffset);
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+  return geom;
 }
 
 export function Preview3DView({
@@ -128,22 +217,35 @@ export function Preview3DView({
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [docContent, setDocContent] = useState<DocumentContentResult | null>(null);
 
-  const [yawDeg, setYawDeg] = useState(-22);
-  const [pitchDeg, setPitchDeg] = useState(14);
-  const [zoom, setZoom] = useState(1);
   const [currentSpread, setCurrentSpread] = useState(0);
   const [lighting, setLighting] = useState<LightingPreset>('daylight');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const textureCacheRef = useRef<Map<number, { left: string; right: string }>>(new Map());
-  const [, setTextureVersion] = useState(0);
-
-  const dragRef = useRef<{
-    startX: number;
-    startY: number;
-    startYaw: number;
-    startPitch: number;
+  const [webglReady, setWebglReady] = useState(true);
+  const [cachedCount, setCachedCount] = useState(0);
+  const [statusMsg, setStatusMsg] = useState<{
+    tone: 'info' | 'success' | 'danger';
+    text: string;
   } | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const turningLeafRef = useRef<THREE.Mesh | null>(null);
+  const turnAnimRef = useRef<{ active: boolean; progress: number; direction: 1 | -1 }>({
+    active: false,
+    progress: 0,
+    direction: 1,
+  });
+
+  const leftMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const rightMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const coverMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+
+  const textureCacheRef = useRef<
+    Map<number, { left: THREE.CanvasTexture; right: THREE.CanvasTexture }>
+  >(new Map());
 
   useEffect(() => {
     if (documents.length > 0 && !documents.some((d) => d.id === selectedDocId)) {
@@ -171,7 +273,10 @@ export function Preview3DView({
         setDocContent(null);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load 3D preview source.');
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to load 3D preview source.',
+      });
     }
   }, [projectId, selectedDocId, selectedProfileId]);
 
@@ -199,89 +304,385 @@ export function Preview3DView({
     [trim.widthMm, trim.heightMm, textPages.length],
   );
 
-  // Bounded sliding-window texture synthesis & explicit eviction
-  useEffect(() => {
-    const win = computeSlidingTextureWindow(currentSpread, geometry.totalSpreads, 6);
-    const keepSet = new Set(win.keep);
-    for (const key of textureCacheRef.current.keys()) {
-      if (!keepSet.has(key)) {
-        textureCacheRef.current.delete(key);
+  // Bounded 6-spread GPU texture management with explicit Three.js .dispose()
+  const syncSpreadTextures = useCallback(
+    (spreadIdx: number) => {
+      const win = computeSlidingTextureWindow(spreadIdx, geometry.totalSpreads, 6);
+      const keepSet = new Set(win.keep);
+      for (const [idx, pair] of textureCacheRef.current.entries()) {
+        if (!keepSet.has(idx)) {
+          pair.left.dispose();
+          pair.right.dispose();
+          textureCacheRef.current.delete(idx);
+        }
       }
+
+      for (const idx of win.keep) {
+        if (!textureCacheRef.current.has(idx)) {
+          const leftPageNum = idx * 2 + 1;
+          const rightPageNum = idx * 2 + 2;
+          const leftCanvas = drawPageCanvas({
+            title: manifest.title,
+            bodyText: textPages[leftPageNum - 1] ?? '',
+            pageNumber: leftPageNum,
+          });
+          const rightCanvas = drawPageCanvas({
+            title: docContent?.title ?? manifest.title,
+            bodyText: textPages[rightPageNum - 1] ?? '',
+            pageNumber: rightPageNum,
+          });
+          const leftTex = new THREE.CanvasTexture(leftCanvas);
+          const rightTex = new THREE.CanvasTexture(rightCanvas);
+          leftTex.colorSpace = THREE.SRGBColorSpace;
+          rightTex.colorSpace = THREE.SRGBColorSpace;
+          textureCacheRef.current.set(idx, { left: leftTex, right: rightTex });
+        }
+      }
+
+      const activePair = textureCacheRef.current.get(spreadIdx);
+      if (activePair && leftMatRef.current && rightMatRef.current) {
+        leftMatRef.current.map = activePair.left;
+        leftMatRef.current.needsUpdate = true;
+        rightMatRef.current.map = activePair.right;
+        rightMatRef.current.needsUpdate = true;
+      }
+      setCachedCount(textureCacheRef.current.size);
+    },
+    [geometry.totalSpreads, manifest.title, docContent?.title, textPages],
+  );
+
+  // Initialize Three.js WebGL Scene, OrbitControls, Book Mesh, Animated Leaf & Disposal
+  useEffect(() => {
+    if (reducedMotion || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        preserveDrawingBuffer: true,
+      });
+    } catch {
+      setWebglReady(false);
+      return;
     }
 
-    for (const spreadIdx of win.keep) {
-      if (!textureCacheRef.current.has(spreadIdx)) {
-        const leftPageNum = spreadIdx * 2 + 1;
-        const rightPageNum = spreadIdx * 2 + 2;
-        const leftUrl = renderPageCanvasDataUrl({
-          title: manifest.title,
-          bodyText: textPages[leftPageNum - 1] ?? '',
-          pageNumber: leftPageNum,
-          widthPx: 260,
-          heightPx: 380,
-        });
-        const rightUrl = renderPageCanvasDataUrl({
-          title: docContent?.title ?? manifest.title,
-          bodyText: textPages[rightPageNum - 1] ?? '',
-          pageNumber: rightPageNum,
-          widthPx: 260,
-          heightPx: 380,
-        });
-        textureCacheRef.current.set(spreadIdx, { left: leftUrl, right: rightUrl });
+    setWebglReady(true);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+
+    const width = canvas.clientWidth || 720;
+    const height = canvas.clientHeight || 420;
+    renderer.setSize(width, height, false);
+
+    const preset = LIGHTING_PRESETS[lighting];
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(preset.bgHex);
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+    camera.position.set(0, 2.2, 4.6);
+    cameraRef.current = camera;
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.minDistance = 2.2;
+    controls.maxDistance = 9;
+    controls.maxPolarAngle = Math.PI * 0.48;
+    controlsRef.current = controls;
+
+    const ambient = new THREE.AmbientLight(0xffffff, preset.ambientIntensity);
+    scene.add(ambient);
+    ambientLightRef.current = ambient;
+
+    const keyLight = new THREE.DirectionalLight(preset.keyHex, preset.keyIntensity);
+    keyLight.position.set(3.2, 5.4, 3.8);
+    keyLight.castShadow = true;
+    scene.add(keyLight);
+    keyLightRef.current = keyLight;
+
+    const pageW = geometry.pageBlockWidthMm / 100;
+    const pageH = geometry.pageBlockHeightMm / 100;
+    const spineW = geometry.spineWidthMm / 100;
+    const blockThickness = Math.max(0.08, Math.min(0.45, spineW));
+
+    const bookGroup = new THREE.Group();
+    scene.add(bookGroup);
+
+    // Desk shadow plane
+    const stageGeom = new THREE.PlaneGeometry(14, 14);
+    const stageMat = new THREE.ShadowMaterial({ opacity: 0.18 });
+    const stage = new THREE.Mesh(stageGeom, stageMat);
+    stage.rotation.x = -Math.PI / 2;
+    stage.position.y = -blockThickness / 2 - 0.04;
+    stage.receiveShadow = true;
+    scene.add(stage);
+
+    // Hardcover backing board & spine
+    const coverCanvas = drawCoverCanvas({
+      title: manifest.title,
+      subtitle: manifest.subtitle,
+      author: manifest.author,
+      editionName: activeProfile?.name ?? 'Edition',
+      bgColor: preset.coverHex,
+      inkColor: preset.coverInk,
+    });
+    const coverTex = new THREE.CanvasTexture(coverCanvas);
+    coverTex.colorSpace = THREE.SRGBColorSpace;
+    const coverMat = new THREE.MeshStandardMaterial({
+      map: coverTex,
+      roughness: 0.55,
+      metalness: 0.08,
+    });
+    coverMatRef.current = coverMat;
+
+    const coverBoardGeom = new THREE.BoxGeometry(pageW * 2 + spineW + 0.08, 0.03, pageH + 0.08);
+    const coverBoard = new THREE.Mesh(coverBoardGeom, coverMat);
+    coverBoard.position.y = -blockThickness / 2 - 0.015;
+    coverBoard.castShadow = true;
+    bookGroup.add(coverBoard);
+
+    // Solid page blocks (left + right half)
+    const paperMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.85 });
+    const halfBlockGeom = new THREE.BoxGeometry(pageW, blockThickness, pageH);
+    const leftBlock = new THREE.Mesh(halfBlockGeom, paperMat);
+    leftBlock.position.set(-pageW / 2 - spineW * 0.25, 0, 0);
+    leftBlock.castShadow = true;
+    bookGroup.add(leftBlock);
+
+    const rightBlock = new THREE.Mesh(halfBlockGeom, paperMat);
+    rightBlock.position.set(pageW / 2 + spineW * 0.25, 0, 0);
+    rightBlock.castShadow = true;
+    bookGroup.add(rightBlock);
+
+    // Open curved spread leaves
+    const leafGeom = createCurvedPageGeometry(pageW, pageH, 0.07);
+    const leftLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const rightLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    leftMatRef.current = leftLeafMat;
+    rightMatRef.current = rightLeafMat;
+
+    const leftLeaf = new THREE.Mesh(leafGeom, leftLeafMat);
+    leftLeaf.rotation.x = -Math.PI / 2;
+    leftLeaf.position.set(-pageW / 2 - spineW * 0.25, blockThickness / 2 + 0.005, 0);
+    bookGroup.add(leftLeaf);
+
+    const rightLeaf = new THREE.Mesh(leafGeom, rightLeafMat);
+    rightLeaf.rotation.x = -Math.PI / 2;
+    rightLeaf.position.set(pageW / 2 + spineW * 0.25, blockThickness / 2 + 0.005, 0);
+    bookGroup.add(rightLeaf);
+
+    // Animated turning page pivoted at spine X=0
+    const turnGeom = createCurvedPageGeometry(pageW, pageH, 0.06);
+    turnGeom.translate(pageW / 2, 0, 0);
+    const turnMat = new THREE.MeshStandardMaterial({
+      color: 0xfdfbf7,
+      roughness: 0.75,
+      side: THREE.DoubleSide,
+    });
+    const turningLeaf = new THREE.Mesh(turnGeom, turnMat);
+    turningLeaf.rotation.order = 'YXZ';
+    turningLeaf.rotation.x = -Math.PI / 2;
+    turningLeaf.position.set(0, blockThickness / 2 + 0.01, 0);
+    turningLeaf.visible = false;
+    bookGroup.add(turningLeaf);
+    turningLeafRef.current = turningLeaf;
+
+    syncSpreadTextures(currentSpread);
+
+    let rafId = 0;
+    const clock = new THREE.Clock();
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+      const anim = turnAnimRef.current;
+      if (anim.active && turningLeafRef.current) {
+        anim.progress = Math.min(1, anim.progress + dt * 2.4);
+        turningLeafRef.current.visible = true;
+        const angle =
+          anim.direction === 1 ? -anim.progress * Math.PI : -(1 - anim.progress) * Math.PI;
+        turningLeafRef.current.rotation.z = angle;
+        if (anim.progress >= 1) {
+          anim.active = false;
+          turningLeafRef.current.visible = false;
+        }
       }
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    const onResize = () => {
+      if (!canvasRef.current) return;
+      const w = canvasRef.current.clientWidth || 720;
+      const h = canvasRef.current.clientHeight || 420;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    window.addEventListener('resize', onResize);
+
+    const cacheMap = textureCacheRef.current;
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      controls.dispose();
+      stageGeom.dispose();
+      stageMat.dispose();
+      coverBoardGeom.dispose();
+      coverTex.dispose();
+      coverMat.dispose();
+      halfBlockGeom.dispose();
+      paperMat.dispose();
+      leafGeom.dispose();
+      leftLeafMat.dispose();
+      rightLeafMat.dispose();
+      turnGeom.dispose();
+      turnMat.dispose();
+      for (const pair of cacheMap.values()) {
+        pair.left.dispose();
+        pair.right.dispose();
+      }
+      cacheMap.clear();
+      renderer.dispose();
+      leftMatRef.current = null;
+      rightMatRef.current = null;
+      coverMatRef.current = null;
+      turningLeafRef.current = null;
+      controlsRef.current = null;
+      cameraRef.current = null;
+      sceneRef.current = null;
+    };
+  }, [
+    reducedMotion,
+    geometry.pageBlockWidthMm,
+    geometry.pageBlockHeightMm,
+    geometry.spineWidthMm,
+    manifest.title,
+    manifest.subtitle,
+    manifest.author,
+    activeProfile?.name,
+  ]);
+
+  // Update lighting live without tearing down scene
+  useEffect(() => {
+    const preset = LIGHTING_PRESETS[lighting];
+    if (sceneRef.current) {
+      sceneRef.current.background = new THREE.Color(preset.bgHex);
     }
-    setTextureVersion((v) => v + 1);
-  }, [currentSpread, geometry.totalSpreads, textPages, manifest.title, docContent?.title]);
+    if (ambientLightRef.current) {
+      ambientLightRef.current.intensity = preset.ambientIntensity;
+    }
+    if (keyLightRef.current) {
+      keyLightRef.current.color = new THREE.Color(preset.keyHex);
+      keyLightRef.current.intensity = preset.keyIntensity;
+    }
+    if (coverMatRef.current) {
+      const nextCanvas = drawCoverCanvas({
+        title: manifest.title,
+        subtitle: manifest.subtitle,
+        author: manifest.author,
+        editionName: activeProfile?.name ?? 'Edition',
+        bgColor: preset.coverHex,
+        inkColor: preset.coverInk,
+      });
+      const oldTex = coverMatRef.current.map;
+      const nextTex = new THREE.CanvasTexture(nextCanvas);
+      nextTex.colorSpace = THREE.SRGBColorSpace;
+      coverMatRef.current.map = nextTex;
+      coverMatRef.current.needsUpdate = true;
+      oldTex?.dispose();
+    }
+  }, [lighting, manifest.title, manifest.subtitle, manifest.author, activeProfile?.name]);
 
+  // Sync bounded spread textures whenever spread/content changes
   useEffect(() => {
-    const cache = textureCacheRef.current;
-    return () => {
-      cache.clear();
-    };
-  }, []);
+    syncSpreadTextures(currentSpread);
+  }, [currentSpread, syncSpreadTextures]);
 
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || reducedMotion) return;
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      setYawDeg(Math.max(-75, Math.min(75, drag.startYaw + dx * 0.45)));
-      setPitchDeg(Math.max(-45, Math.min(45, drag.startPitch - dy * 0.35)));
-    };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-  }, [reducedMotion]);
+  const handleTurnSpread = (direction: -1 | 1) => {
+    const next = Math.max(0, Math.min(geometry.totalSpreads - 1, currentSpread + direction));
+    if (next === currentSpread) return;
+    if (!reducedMotion) {
+      turnAnimRef.current = { active: true, progress: 0, direction };
+    }
+    setCurrentSpread(next);
+  };
 
-  const currentTextures = textureCacheRef.current.get(currentSpread);
-  const lightTheme = LIGHTING_PRESETS[lighting];
-  const cardWidthPx = Math.round(geometry.coverWidthMm * 1.45 * zoom);
-  const cardHeightPx = Math.round(geometry.coverHeightMm * 1.45 * zoom);
-  const spinePx = Math.round(geometry.spineWidthMm * 1.8 * zoom);
+  const handleExportMockupPng = async () => {
+    setStatusMsg(null);
+    let dataUrl: string;
+    if (!reducedMotion && webglReady && canvasRef.current) {
+      dataUrl = canvasRef.current.toDataURL('image/png');
+    } else {
+      const fallback = drawCoverCanvas({
+        title: manifest.title,
+        subtitle: manifest.subtitle,
+        author: manifest.author,
+        editionName: activeProfile?.name ?? 'Edition',
+        bgColor: LIGHTING_PRESETS[lighting].coverHex,
+        inkColor: LIGHTING_PRESETS[lighting].coverInk,
+      });
+      dataUrl = fallback.toDataURL('image/png');
+    }
+
+    try {
+      const res = await invokeCommand('preview3d.saveMockup', {
+        projectId,
+        pngDataUrl: dataUrl,
+      });
+      setStatusMsg({
+        tone: 'success',
+        text: `Exported 3D promotional PNG (${res.byteSize} bytes) to ${res.outputPath}.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to export 3D PNG mockup.',
+      });
+    }
+  };
+
+  const preset = LIGHTING_PRESETS[lighting];
 
   return (
     <div className="studio-stack" data-testid="preview3d-studio-view">
       <div className="studio-row" style={{ justifyContent: 'space-between' }}>
         <div>
-          <h1 className="studio-hero__title">3D Book Presentation</h1>
+          <h1 className="studio-hero__title">3D Book Presentation (WebGL)</h1>
           <p className="studio-hero__lead">
-            Inspect physical cover dimensions, spine thickness, lighting presets, and paginated book
-            spreads using bounded texture memory.
+            Hardware-accelerated Three.js physical book stage driven by edition trim, spine depth,
+            curled page-turn animation, bounded GPU textures, and promotional PNG capture.
           </p>
         </div>
-        <Button onClick={onReturnTo2DProof} data-testid="preview3d-return-2d-btn">
-          Return to 2D Proof
-        </Button>
+        <div className="studio-row">
+          <Button
+            onClick={() => void handleExportMockupPng()}
+            data-testid="preview3d-export-png-btn"
+          >
+            <Camera size={14} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            Export 3D PNG
+          </Button>
+          <Button onClick={onReturnTo2DProof} data-testid="preview3d-return-2d-btn">
+            Return to 2D Proof
+          </Button>
+        </div>
       </div>
 
-      {errorMsg ? <Banner tone="danger">{errorMsg}</Banner> : null}
+      {statusMsg ? (
+        <Banner tone={statusMsg.tone} data-testid="preview3d-status-banner">
+          {statusMsg.text}
+        </Banner>
+      ) : null}
 
       {documents.length === 0 ? (
         <EmptyState
@@ -290,11 +691,8 @@ export function Preview3DView({
         />
       ) : (
         <>
-          <div
-            className="studio-card studio-row"
-            style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
-          >
-            <div className="studio-row" style={{ flexWrap: 'wrap' }}>
+          <div className="studio-toolbar">
+            <div className="studio-toolbar__group">
               <select
                 aria-label="Document for 3D preview"
                 className="ucs-select"
@@ -339,52 +737,40 @@ export function Preview3DView({
               </select>
             </div>
 
-            <div className="studio-row">
+            <div className="studio-toolbar__group">
               <Badge tone="neutral">
                 {geometry.coverWidthMm}×{geometry.coverHeightMm}mm · Spine {geometry.spineWidthMm}mm
               </Badge>
-              <Badge tone="neutral">Cached Spreads: {textureCacheRef.current.size}/6</Badge>
+              <Badge tone="neutral">GPU Spreads: {cachedCount}/6</Badge>
             </div>
           </div>
 
           <div
             data-testid="preview3d-stage"
-            onPointerDown={(e) => {
-              if (reducedMotion) return;
-              dragRef.current = {
-                startX: e.clientX,
-                startY: e.clientY,
-                startYaw: yawDeg,
-                startPitch: pitchDeg,
-              };
-            }}
             style={{
-              minHeight: '420px',
+              height: '440px',
               borderRadius: '12px',
-              background: lightTheme.bg,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '28px',
-              perspective: '1100px',
-              cursor: reducedMotion ? 'default' : 'grab',
+              background: preset.cssBg,
               border: '1px solid var(--ucs-color-border)',
               overflow: 'hidden',
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
             }}
           >
-            {reducedMotion ? (
+            {reducedMotion || !webglReady ? (
               <div
                 className="studio-row"
-                style={{ gap: '12px' }}
+                style={{ gap: '14px' }}
                 data-testid="preview3d-reduced-motion"
               >
                 <div
                   style={{
-                    width: `${cardWidthPx}px`,
-                    height: `${cardHeightPx}px`,
-                    background: lightTheme.coverBg,
-                    color: lightTheme.coverInk,
+                    width: '210px',
+                    height: '310px',
+                    background: preset.coverHex,
+                    color: preset.coverInk,
                     padding: '20px',
                     borderRadius: '6px',
                     display: 'flex',
@@ -395,96 +781,22 @@ export function Preview3DView({
                   <strong>{manifest.title}</strong>
                   <span>{manifest.author ?? 'Edition Preview'}</span>
                 </div>
-                {currentTextures?.left ? (
-                  <img
-                    src={currentTextures.left}
-                    alt="Left page proof"
-                    style={{
-                      width: `${cardWidthPx}px`,
-                      height: `${cardHeightPx}px`,
-                      borderRadius: '4px',
-                    }}
-                  />
-                ) : null}
               </div>
             ) : (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  transformStyle: 'preserve-3d',
-                  transform: `rotateX(${pitchDeg}deg) rotateY(${yawDeg}deg)`,
-                  transition: 'transform 120ms ease-out',
-                }}
-              >
-                {/* Cover Face */}
-                <div
-                  style={{
-                    width: `${cardWidthPx}px`,
-                    height: `${cardHeightPx}px`,
-                    background: lightTheme.coverBg,
-                    color: lightTheme.coverInk,
-                    padding: '22px',
-                    boxSizing: 'border-box',
-                    borderRadius: '4px 0 0 4px',
-                    boxShadow: '-12px 18px 36px rgba(0,0,0,0.35)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    borderRight: `${Math.max(4, spinePx)}px solid rgba(0,0,0,0.35)`,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', opacity: 0.75 }}>
-                      {activeProfile?.name ?? 'Edition'}
-                    </div>
-                    <h2 style={{ margin: '10px 0 6px 0', fontSize: '1.1rem' }}>{manifest.title}</h2>
-                    {manifest.subtitle ? (
-                      <div style={{ fontSize: '0.8rem', opacity: 0.85 }}>{manifest.subtitle}</div>
-                    ) : null}
-                  </div>
-                  <div style={{ fontSize: '0.8rem', opacity: 0.9 }}>
-                    {manifest.author ?? manifest.language.toUpperCase()}
-                  </div>
-                </div>
-
-                {/* Active Spread Pages */}
-                <div style={{ display: 'flex', boxShadow: '12px 18px 36px rgba(0,0,0,0.28)' }}>
-                  {currentTextures?.left ? (
-                    <img
-                      src={currentTextures.left}
-                      alt={`Page ${currentSpread * 2 + 1}`}
-                      draggable={false}
-                      style={{
-                        width: `${Math.round(cardWidthPx * 0.95)}px`,
-                        height: `${cardHeightPx}px`,
-                        display: 'block',
-                      }}
-                    />
-                  ) : null}
-                  {currentTextures?.right ? (
-                    <img
-                      src={currentTextures.right}
-                      alt={`Page ${currentSpread * 2 + 2}`}
-                      draggable={false}
-                      style={{
-                        width: `${Math.round(cardWidthPx * 0.95)}px`,
-                        height: `${cardHeightPx}px`,
-                        display: 'block',
-                      }}
-                    />
-                  ) : null}
-                </div>
-              </div>
+              <canvas
+                ref={canvasRef}
+                data-testid="preview3d-webgl-canvas"
+                style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab' }}
+              />
             )}
           </div>
 
-          <div className="studio-card studio-row" style={{ justifyContent: 'space-between' }}>
-            <div className="studio-row">
+          <div className="studio-toolbar">
+            <div className="studio-toolbar__group">
               <Button
                 size="sm"
                 disabled={currentSpread <= 0}
-                onClick={() => setCurrentSpread((s) => Math.max(0, s - 1))}
+                onClick={() => handleTurnSpread(-1)}
                 data-testid="preview3d-prev-spread-btn"
               >
                 ← Prev Spread
@@ -495,36 +807,27 @@ export function Preview3DView({
               <Button
                 size="sm"
                 disabled={currentSpread >= geometry.totalSpreads - 1}
-                onClick={() => setCurrentSpread((s) => Math.min(geometry.totalSpreads - 1, s + 1))}
+                onClick={() => handleTurnSpread(1)}
                 data-testid="preview3d-next-spread-btn"
               >
                 Next Spread →
               </Button>
             </div>
 
-            <div className="studio-row">
-              <Button
-                size="sm"
-                onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
-              >
-                Zoom -
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.15).toFixed(2))))}
-              >
-                Zoom +
-              </Button>
+            <div className="studio-toolbar__group">
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => {
-                  setYawDeg(-22);
-                  setPitchDeg(14);
-                  setZoom(1);
+                  if (cameraRef.current && controlsRef.current) {
+                    cameraRef.current.position.set(0, 2.2, 4.6);
+                    controlsRef.current.target.set(0, 0, 0);
+                    controlsRef.current.update();
+                  }
                 }}
               >
-                Reset Angle
+                <RotateCcw size={13} style={{ marginRight: 4 }} />
+                Reset Camera
               </Button>
             </div>
           </div>

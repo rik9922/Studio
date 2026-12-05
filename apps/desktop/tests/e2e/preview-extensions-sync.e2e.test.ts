@@ -34,7 +34,15 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
 
     const pluginDir = path.join(fixturesDir, 'sample-exporter-plugin');
     fs.mkdirSync(pluginDir, { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'plugin.js'), 'export const name = "Sample";\n');
+    fs.writeFileSync(
+      path.join(pluginDir, 'plugin.js'),
+      [
+        'export function activate(studio) {',
+        '  const summary = studio.getManuscriptSummary();',
+        '  return "Isolated OK: " + summary.documentCount + " docs (" + summary.projectTitle + ")";',
+        '}',
+      ].join('\n'),
+    );
     fs.writeFileSync(
       path.join(pluginDir, 'manifest.json'),
       JSON.stringify({
@@ -78,7 +86,7 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
       await page.getByTestId('new-project-submit').click();
       await page.waitForSelector('[data-testid="workspace-view"]');
 
-      // 2. Write content
+      // 2. Write content + Find & Replace + Visual Revision Diff + Split Reference + Corkboard
       const editor = page.getByTestId('manuscript-prosemirror-editor');
       await editor.waitFor({ state: 'visible' });
       await editor.click();
@@ -86,12 +94,43 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
       await page.getByTestId('toolbar-save-revision-btn').click();
       await page.waitForSelector('[data-testid="inspector-revisions-list"]');
 
+      // Find & Replace inside ProseMirror editor
+      await page.getByTestId('toolbar-find-btn').click();
+      await page.waitForSelector('[data-testid="editor-find-bar"]');
+      await page.getByTestId('editor-find-input').fill('Sample');
+      await page.getByTestId('editor-replace-input').fill('Featured');
+      await page.getByTestId('editor-replace-all-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="editor-find-bar"]')?.textContent ?? '').includes(
+          'Replaced 1 match',
+        ),
+      );
+
+      // Compare Revision Visual Diff
+      await page.getByTestId('compare-rev-1').click();
+      await page.waitForSelector('[data-testid="revision-diff-dialog"]');
+      expect(await page.getByTestId('revision-diff-dialog').textContent()).toContain('Featured');
+      await page.getByRole('button', { name: 'Close dialog' }).click();
+
+      // Split Reference Pane & Corkboard Outliner
+      await page.getByTestId('doc-split-btn').click();
+      await page.waitForSelector('[data-testid="doc-split-pane"]');
+      await page.getByTestId('doc-corkboard-btn').click();
+      await page.waitForSelector('[data-testid="doc-corkboard-view"]');
+      await page.getByTestId('doc-corkboard-btn').click();
+
       // 3. 3D Book Preview -> lighting + return to 2D proof
       await page.getByTestId('nav-preview3d-btn').click();
       await page.waitForSelector('[data-testid="preview3d-studio-view"]');
       await page.getByTestId('preview3d-lighting-select').selectOption('warm-editorial');
       expect(await page.getByTestId('preview3d-spread-indicator').textContent()).toContain(
         'Spread 1',
+      );
+      await page.getByTestId('preview3d-export-png-btn').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="preview3d-status-banner"]')?.textContent ?? ''
+        ).includes('Exported 3D promotional PNG'),
       );
 
       await page.getByTestId('preview3d-return-2d-btn').click();
@@ -110,6 +149,12 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
         (
           document.querySelector('[data-testid="extensions-installed-list"]')?.textContent ?? ''
         ).includes('Sample Export Helper'),
+      );
+
+      await page.getByTestId('run-ext-ucs.sample-theme-helper').click();
+      await page.waitForSelector('[data-testid="extensions-sandbox-output"]');
+      expect(await page.getByTestId('extensions-sandbox-output').textContent()).toContain(
+        'Isolated OK: 1 docs (Full Platform Volume)',
       );
 
       await page.getByTestId('toggle-ext-ucs.sample-theme-helper').click();

@@ -42,6 +42,7 @@
 | 30 | EPUBCheck | — | BSD-3-Clause (verify release) | Requires JRE (blocked locally; run in CI) | Stage 3 |
 | 31 | HarfBuzz / ICU | — | MIT OR Unicode-DFS-2016 / Unicode | Bundled via Chromium / verify shaping needs | Stage 3+ |
 | 32 | Font assets | — | Varies | Verify redistribution and embedding rights | Stage 3+ |
+| 33 | `lucide-react` | `1.87.0` | **ISC** | **Accepted & Installed** in `@ucs/desktop` (verified via `license:check`) | Upgrade 1 |
 
 ---
 

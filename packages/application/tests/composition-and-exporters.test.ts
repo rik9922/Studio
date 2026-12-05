@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APP_VERSION, PROJECT_DB_SCHEMA_VERSION, type ManuscriptDocument } from '@ucs/contracts';
-import { snapMmToGrid, type DirectoryPickerPort } from '@ucs/domain';
+import {
+  computeSmartSnapGuides,
+  snapMmToGrid,
+  type DirectoryPickerPort,
+  type PdfRendererPort,
+} from '@ucs/domain';
 import {
   LocalRedactedLogger,
   SqliteProjectDatabaseFactory,
@@ -52,6 +57,15 @@ function createHarness() {
     },
   };
 
+  const pdfRenderer: PdfRendererPort = {
+    async renderHtmlToPdf({ html, outputPath }) {
+      expect(html).toContain('<!DOCTYPE html>');
+      const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n', 'ascii');
+      fs.writeFileSync(outputPath, pdfBytes);
+      return { byteSize: pdfBytes.length, validator: 'Test Mock PDF Renderer' };
+    },
+  };
+
   const service = new StudioApplicationService({
     workspaceRepo,
     packageStore,
@@ -59,6 +73,7 @@ function createHarness() {
     logger,
     directoryPicker: picker,
     environmentProbe: new NodeEnvironmentProbe(() => '3.54.1'),
+    pdfRenderer,
   });
   const dispatcher = new CommandDispatcher(service, logger);
 
@@ -288,6 +303,28 @@ describe('Wave B: HTML/Markdown/DOCX Exporters, Edition Delete & M6 Composition 
       );
       expect(cleanPreflight.ok).toBe(true);
       expect(cleanPreflight.issues).toEqual([]);
+
+      // Smart snap guide calculation snaps near page center
+      const snapRes = computeSmartSnapGuides(
+        { xMm: 27, yMm: 50, widthMm: 100, heightMm: 40 },
+        [],
+        152.4,
+        228.6,
+        2.5,
+      );
+      expect(
+        snapRes.guides.some((g) => g.orientation === 'vertical' && g.positionMm === 76.2),
+      ).toBe(true);
+
+      // Export composed pages to PDF via composition.exportPdf
+      const compPdfJob = await invoke<{
+        targetFormat: string;
+        outputPath: string;
+        report: { valid: boolean };
+      }>('composition.exportPdf', { projectId });
+      expect(compPdfJob.targetFormat).toBe('pdf');
+      expect(compPdfJob.report.valid).toBe(true);
+      expect(fs.existsSync(compPdfJob.outputPath)).toBe(true);
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();

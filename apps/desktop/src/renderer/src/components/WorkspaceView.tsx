@@ -4,6 +4,10 @@ import type {
   DocumentSummary,
   DocumentType,
   ManuscriptDocument,
+  ResearchSource,
+  ReviewSuggestion,
+  ReviewThread,
+  RevisionCompareResult,
   RevisionSummary,
   SectionKind,
 } from '@ucs/contracts';
@@ -16,9 +20,28 @@ import {
   SaveStateBadge,
   ThemeToggle,
 } from '@ucs/design-system';
+import { extractPlainText } from '@ucs/domain';
 import { useSystemTheme } from '../hooks/useSystemTheme.js';
 import { invokeCommand } from '../ipc-client.js';
 import { useStudioStore } from '../store/useStudioStore.js';
+import {
+  LayoutGrid,
+  Search,
+  Image,
+  BookOpen,
+  MessageSquareCheck,
+  FileInput,
+  Layers,
+  BookMarked,
+  Box,
+  Puzzle,
+  RefreshCw,
+  HardDriveDownload,
+  FileText,
+  Columns2,
+  Kanban,
+  MessageSquarePlus,
+} from 'lucide-react';
 import { AssetsStudioView } from './AssetsStudioView.js';
 import { CompositionStudioView } from './CompositionStudioView.js';
 import { ExtensionsView } from './ExtensionsView.js';
@@ -93,6 +116,19 @@ export function WorkspaceView(): React.ReactElement | null {
   const [scrollToBlockIndex, setScrollToBlockIndex] = useState<number | null>(null);
   const loadSeqRef = useRef(0);
   const activeDocumentIdRef = useRef<string | null>(null);
+
+  // Scrivener-Grade Writing Upgrades (Corkboard, Split Pane, Word Goal, Diff, Inline Review)
+  const [docViewMode, setDocViewMode] = useState<'editor' | 'corkboard'>('editor');
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitSource, setSplitSource] = useState<string>('research');
+  const [splitRefText, setSplitRefText] = useState<string>('');
+  const [splitResearch, setSplitResearch] = useState<ResearchSource[]>([]);
+  const [inlineReviewOpen, setInlineReviewOpen] = useState(false);
+  const [docThreads, setDocThreads] = useState<ReviewThread[]>([]);
+  const [docSuggestions, setDocSuggestions] = useState<ReviewSuggestion[]>([]);
+  const [inlineCommentBody, setInlineCommentBody] = useState('');
+  const [wordGoal, setWordGoal] = useState(1500);
+  const [revisionDiff, setRevisionDiff] = useState<RevisionCompareResult | null>(null);
 
   const isMac =
     typeof window !== 'undefined' && window.studioApi?.getRuntimeInfo().platform === 'darwin';
@@ -563,7 +599,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     className={`nav-item ${activeTabId === 'overview' ? 'nav-item--active' : ''}`}
                     onClick={() => void openTab('overview')}
                   >
-                    <span>Project Overview</span>
+                    <span className="nav-item__label">
+                      <LayoutGrid size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Project Overview</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -571,7 +610,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('search')}
                     data-testid="nav-search-btn"
                   >
-                    <span>Search (FTS5)</span>
+                    <span className="nav-item__label">
+                      <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Search (FTS5)</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -579,7 +621,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('assets')}
                     data-testid="nav-assets-btn"
                   >
-                    <span>Assets</span>
+                    <span className="nav-item__label">
+                      <Image size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Assets</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -587,7 +632,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('research')}
                     data-testid="nav-research-btn"
                   >
-                    <span>Research &amp; Citations</span>
+                    <span className="nav-item__label">
+                      <BookOpen size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Research &amp; Citations</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -595,7 +643,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('review')}
                     data-testid="nav-review-btn"
                   >
-                    <span>Review &amp; Gates</span>
+                    <span className="nav-item__label">
+                      <MessageSquareCheck size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Review &amp; Gates</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -603,7 +654,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('import')}
                     data-testid="nav-import-btn"
                   >
-                    <span>Import (MD / DOCX)</span>
+                    <span className="nav-item__label">
+                      <FileInput size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Import (MD / DOCX)</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -611,7 +665,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('composition')}
                     data-testid="nav-composition-btn"
                   >
-                    <span>Composition Studio</span>
+                    <span className="nav-item__label">
+                      <Layers size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Composition Studio</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -619,7 +676,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('publish')}
                     data-testid="nav-publish-btn"
                   >
-                    <span>Publish & Preview</span>
+                    <span className="nav-item__label">
+                      <BookMarked size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Publish &amp; Preview</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -627,7 +687,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('preview3d')}
                     data-testid="nav-preview3d-btn"
                   >
-                    <span>3D Book Preview</span>
+                    <span className="nav-item__label">
+                      <Box size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>3D Book Preview</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -635,7 +698,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('extensions')}
                     data-testid="nav-extensions-btn"
                   >
-                    <span>Extensions</span>
+                    <span className="nav-item__label">
+                      <Puzzle size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Extensions</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -643,7 +709,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('sync')}
                     data-testid="nav-sync-btn"
                   >
-                    <span>Sync &amp; Conflicts</span>
+                    <span className="nav-item__label">
+                      <RefreshCw size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Sync &amp; Conflicts</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -651,7 +720,10 @@ export function WorkspaceView(): React.ReactElement | null {
                     onClick={() => void openTab('package')}
                     data-testid="nav-package-settings-btn"
                   >
-                    <span>Package & Backup</span>
+                    <span className="nav-item__label">
+                      <HardDriveDownload size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Package &amp; Backup</span>
+                    </span>
                   </button>
                 </div>
 
@@ -689,8 +761,11 @@ export function WorkspaceView(): React.ReactElement | null {
                           className={`nav-item ${activeTabId === tabId ? 'nav-item--active' : ''}`}
                           onClick={() => void openTab(tabId)}
                         >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {doc.title}
+                          <span className="nav-item__label" style={{ overflow: 'hidden' }}>
+                            <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {doc.title}
+                            </span>
                           </span>
                           <Badge tone="neutral">{doc.sections.length}</Badge>
                         </button>
@@ -919,7 +994,7 @@ export function WorkspaceView(): React.ReactElement | null {
                   onReturnTo2DProof={() => void openTab('publish')}
                 />
               ) : activeTabId === 'extensions' ? (
-                <ExtensionsView />
+                <ExtensionsView projectId={activeProject.manifest.projectId} />
               ) : activeTabId === 'sync' ? (
                 <SyncStudioView
                   projectId={activeProject.manifest.projectId}
@@ -1083,40 +1158,353 @@ export function WorkspaceView(): React.ReactElement | null {
                 </>
               ) : activeDocument ? (
                 <>
-                  <div>
-                    <div className="studio-row" style={{ marginBottom: '8px' }}>
-                      <Badge tone="info">{activeDocument.documentType}</Badge>
-                      <Badge tone="neutral">Schema v{activeDocument.schemaVersion}</Badge>
-                      {docContent ? (
-                        <>
-                          <Badge tone="neutral">{docContent.stats.wordCount} words</Badge>
-                          <Badge tone="neutral">
-                            ~{docContent.stats.readingTimeMinutes} min read
-                          </Badge>
-                        </>
-                      ) : null}
+                  <div className="studio-row studio-row--between" style={{ flexWrap: 'wrap' }}>
+                    <div>
+                      <div className="studio-row" style={{ marginBottom: '8px' }}>
+                        <Badge tone="info">{activeDocument.documentType}</Badge>
+                        <Badge tone="neutral">Schema v{activeDocument.schemaVersion}</Badge>
+                        {docContent ? (
+                          <>
+                            <Badge tone="neutral">{docContent.stats.wordCount} words</Badge>
+                            <Badge tone="neutral">
+                              ~{docContent.stats.readingTimeMinutes} min read
+                            </Badge>
+                            {wordGoal > 0 ? (
+                              <Badge
+                                tone={
+                                  docContent.stats.wordCount >= wordGoal ? 'success' : 'neutral'
+                                }
+                              >
+                                Goal{' '}
+                                {Math.min(
+                                  100,
+                                  Math.round((docContent.stats.wordCount / wordGoal) * 100),
+                                )}
+                                %
+                              </Badge>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </div>
+                      <h1 className="studio-hero__title" data-testid="active-document-heading">
+                        {activeDocument.title}
+                      </h1>
                     </div>
-                    <h1 className="studio-hero__title" data-testid="active-document-heading">
-                      {activeDocument.title}
-                    </h1>
+
+                    <div className="studio-toolbar__group" data-testid="doc-studio-mode-bar">
+                      <Button
+                        size="sm"
+                        variant={docViewMode === 'corkboard' ? 'primary' : 'ghost'}
+                        onClick={() =>
+                          setDocViewMode((m) => (m === 'editor' ? 'corkboard' : 'editor'))
+                        }
+                        data-testid="doc-corkboard-btn"
+                      >
+                        <Kanban size={14} style={{ marginRight: 4 }} />
+                        Corkboard
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={splitOpen ? 'primary' : 'ghost'}
+                        onClick={async () => {
+                          const next = !splitOpen;
+                          setSplitOpen(next);
+                          if (next) {
+                            const sources = await invokeCommand('research.listSources', {
+                              projectId: activeProject.manifest.projectId,
+                            });
+                            setSplitResearch(sources);
+                          }
+                        }}
+                        data-testid="doc-split-btn"
+                      >
+                        <Columns2 size={14} style={{ marginRight: 4 }} />
+                        Split Reference
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={inlineReviewOpen ? 'primary' : 'ghost'}
+                        onClick={async () => {
+                          const next = !inlineReviewOpen;
+                          setInlineReviewOpen(next);
+                          if (next) {
+                            const [th, su] = await Promise.all([
+                              invokeCommand('review.listThreads', {
+                                projectId: activeProject.manifest.projectId,
+                                documentId: activeDocument.id,
+                              }),
+                              invokeCommand('review.listSuggestions', {
+                                projectId: activeProject.manifest.projectId,
+                                documentId: activeDocument.id,
+                              }),
+                            ]);
+                            setDocThreads(th);
+                            setDocSuggestions(su);
+                          }
+                        }}
+                        data-testid="doc-inline-review-btn"
+                      >
+                        <MessageSquarePlus size={14} style={{ marginRight: 4 }} />
+                        Inline Review
+                      </Button>
+                      <label className="studio-row" style={{ gap: '4px', fontSize: '0.75rem' }}>
+                        Goal:
+                        <input
+                          aria-label="Document word count goal"
+                          type="number"
+                          min={50}
+                          max={200000}
+                          step={50}
+                          className="ucs-input"
+                          style={{ width: '78px', padding: '2px 6px' }}
+                          value={wordGoal}
+                          onChange={(e) => setWordGoal(Math.max(0, Number(e.target.value) || 0))}
+                        />
+                      </label>
+                    </div>
                   </div>
 
-                  {editorDocSeed && editorDocSeed.documentId === activeDocument.id ? (
-                    <ManuscriptEditor
-                      key={activeDocument.id}
-                      projectId={activeProject.manifest.projectId}
-                      documentId={activeDocument.id}
-                      initialDocument={editorDocSeed.document}
-                      readOnly={activeProject.readOnly}
-                      scrollToBlockIndex={scrollToBlockIndex}
-                      onScrollHandled={() => setScrollToBlockIndex(null)}
-                      onSaveContent={handleSaveEditorContent}
-                      onDirtyChange={(dirty) => {
-                        if (dirty && !activeProject.readOnly) {
-                          setSaveState('Saving');
-                        }
-                      }}
-                    />
+                  {docViewMode === 'corkboard' ? (
+                    <div
+                      data-testid="doc-corkboard-view"
+                      className="studio-card studio-stack"
+                      style={{ gap: '12px' }}
+                    >
+                      <div className="studio-row studio-row--between">
+                        <strong>Section Corkboard ({activeDocument.sections.length} cards)</strong>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => setDocViewMode('editor')}
+                        >
+                          Back to Manuscript Editor
+                        </Button>
+                      </div>
+                      {activeDocument.sections.length === 0 ? (
+                        <EmptyState
+                          title="No section index cards"
+                          description="Add chapters or scenes below to organize your manuscript on the corkboard."
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                            gap: '12px',
+                          }}
+                        >
+                          {activeDocument.sections.map((sec, idx) => (
+                            <div
+                              key={sec.id}
+                              className="studio-card studio-stack"
+                              style={{ gap: '8px', padding: '12px' }}
+                            >
+                              <div className="studio-row studio-row--between">
+                                <Badge tone="info">#{idx + 1}</Badge>
+                                <Badge tone="neutral">{sec.kind}</Badge>
+                              </div>
+                              <strong>{sec.title}</strong>
+                              {!activeProject.readOnly ? (
+                                <div className="studio-row" style={{ gap: '6px' }}>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={idx === 0}
+                                    onClick={() =>
+                                      void updateSection(activeDocument.id, sec.id, {
+                                        moveDirection: 'up',
+                                      })
+                                    }
+                                  >
+                                    ← Move
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={idx === activeDocument.sections.length - 1}
+                                    onClick={() =>
+                                      void updateSection(activeDocument.id, sec.id, {
+                                        moveDirection: 'down',
+                                      })
+                                    }
+                                  >
+                                    Move →
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={
+                        splitOpen
+                          ? {
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(360px, 1.35fr) minmax(260px, 1fr)',
+                              gap: '14px',
+                              alignItems: 'start',
+                            }
+                          : undefined
+                      }
+                    >
+                      <div>
+                        {editorDocSeed && editorDocSeed.documentId === activeDocument.id ? (
+                          <ManuscriptEditor
+                            key={activeDocument.id}
+                            projectId={activeProject.manifest.projectId}
+                            documentId={activeDocument.id}
+                            initialDocument={editorDocSeed.document}
+                            readOnly={activeProject.readOnly}
+                            scrollToBlockIndex={scrollToBlockIndex}
+                            onScrollHandled={() => setScrollToBlockIndex(null)}
+                            onSaveContent={handleSaveEditorContent}
+                            onDirtyChange={(dirty) => {
+                              if (dirty && !activeProject.readOnly) {
+                                setSaveState('Saving');
+                              }
+                            }}
+                          />
+                        ) : null}
+                      </div>
+
+                      {splitOpen ? (
+                        <aside
+                          className="studio-card studio-stack"
+                          data-testid="doc-split-pane"
+                          style={{ gap: '10px', maxHeight: '560px', overflow: 'auto' }}
+                        >
+                          <div className="studio-row studio-row--between">
+                            <strong>Split Reference</strong>
+                            <select
+                              aria-label="Split reference source"
+                              className="ucs-select"
+                              value={splitSource}
+                              onChange={async (e) => {
+                                const val = e.target.value;
+                                setSplitSource(val);
+                                if (val === 'research') {
+                                  const src = await invokeCommand('research.listSources', {
+                                    projectId: activeProject.manifest.projectId,
+                                  });
+                                  setSplitResearch(src);
+                                } else {
+                                  const dc = await invokeCommand('document.getContent', {
+                                    projectId: activeProject.manifest.projectId,
+                                    documentId: val,
+                                  });
+                                  setSplitRefText(extractPlainText(dc.document));
+                                }
+                              }}
+                            >
+                              <option value="research">Research Sources</option>
+                              {activeProject.documents
+                                .filter((d) => d.id !== activeDocument.id)
+                                .map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    Doc: {d.title}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          {splitSource === 'research' ? (
+                            splitResearch.length === 0 ? (
+                              <span
+                                style={{
+                                  fontSize: '0.8125rem',
+                                  color: 'var(--ucs-color-text-secondary)',
+                                }}
+                              >
+                                No research sources yet. Add sources in Research &amp; Citations to
+                                view here.
+                              </span>
+                            ) : (
+                              splitResearch.map((src) => (
+                                <div
+                                  key={src.id}
+                                  style={{
+                                    padding: '8px',
+                                    border: '1px solid var(--ucs-color-border)',
+                                    borderRadius: '6px',
+                                    fontSize: '0.8125rem',
+                                  }}
+                                >
+                                  <strong>{src.title}</strong>
+                                  <div style={{ color: 'var(--ucs-color-text-secondary)' }}>
+                                    {src.authors.join(', ') || 'Unknown author'}
+                                  </div>
+                                </div>
+                              ))
+                            )
+                          ) : (
+                            <pre
+                              style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.8125rem' }}
+                            >
+                              {splitRefText || '[Empty document]'}
+                            </pre>
+                          )}
+                        </aside>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {inlineReviewOpen ? (
+                    <div
+                      className="studio-card studio-stack"
+                      data-testid="doc-inline-review-panel"
+                      style={{ gap: '8px' }}
+                    >
+                      <div className="studio-row studio-row--between">
+                        <strong>
+                          Inline Review ({docThreads.length} threads · {docSuggestions.length}{' '}
+                          suggestions)
+                        </strong>
+                        <Button size="sm" onClick={() => void openTab('review')}>
+                          Open Full Review Studio
+                        </Button>
+                      </div>
+                      {!activeProject.readOnly ? (
+                        <div className="studio-row">
+                          <input
+                            aria-label="Quick inline comment"
+                            className="ucs-input"
+                            style={{ flex: 1 }}
+                            placeholder="Post review note on this chapter…"
+                            value={inlineCommentBody}
+                            onChange={(e) => setInlineCommentBody(e.target.value)}
+                          />
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={!inlineCommentBody.trim()}
+                            onClick={async () => {
+                              const created = await invokeCommand('review.createThread', {
+                                projectId: activeProject.manifest.projectId,
+                                documentId: activeDocument.id,
+                                authorName: 'Author',
+                                body: inlineCommentBody.trim(),
+                              });
+                              setInlineCommentBody('');
+                              setDocThreads((prev) => [created, ...prev]);
+                            }}
+                          >
+                            Post Note
+                          </Button>
+                        </div>
+                      ) : null}
+                      {docThreads.slice(0, 4).map((th) => (
+                        <div key={th.id} style={{ fontSize: '0.8125rem' }}>
+                          <Badge tone={th.status === 'open' ? 'warning' : 'success'}>
+                            {th.status}
+                          </Badge>{' '}
+                          <strong>{th.comments[0]?.authorName ?? 'Reviewer'}:</strong>{' '}
+                          {th.comments[0]?.body ?? ''}
+                        </div>
+                      ))}
+                    </div>
                   ) : null}
 
                   <form onSubmit={handleSaveDocMeta} className="studio-stack">
@@ -1397,15 +1785,32 @@ export function WorkspaceView(): React.ReactElement | null {
                                   {new Date(rev.createdAt).toLocaleTimeString()}
                                 </div>
                               </div>
-                              {!activeProject.readOnly ? (
+                              <div className="studio-row" style={{ gap: '4px' }}>
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={() => void handleRestoreRevision(rev.id)}
+                                  data-testid={`compare-rev-${rev.revisionNumber}`}
+                                  onClick={async () => {
+                                    const diff = await invokeCommand('revision.compare', {
+                                      projectId: activeProject.manifest.projectId,
+                                      documentId: activeDocument.id,
+                                      revisionId: rev.id,
+                                    });
+                                    setRevisionDiff(diff);
+                                  }}
                                 >
-                                  Restore
+                                  Diff
                                 </Button>
-                              ) : null}
+                                {!activeProject.readOnly ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => void handleRestoreRevision(rev.id)}
+                                  >
+                                    Restore
+                                  </Button>
+                                ) : null}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1599,6 +2004,44 @@ export function WorkspaceView(): React.ReactElement | null {
                 Delete Permanently
               </Button>
             </div>
+          </div>
+        ) : null}
+      </Dialog>
+      <Dialog
+        open={Boolean(revisionDiff)}
+        title={
+          revisionDiff
+            ? `Visual Diff: Rev #${revisionDiff.revisionNumber} vs Current (${revisionDiff.beforeWords} -> ${revisionDiff.afterWords} words)`
+            : 'Revision Diff'
+        }
+        onClose={() => setRevisionDiff(null)}
+        testId="revision-diff-dialog"
+      >
+        {revisionDiff ? (
+          <div
+            className="studio-stack"
+            style={{ gap: '8px', maxHeight: '360px', overflow: 'auto' }}
+          >
+            {revisionDiff.lines.map((line, idx) => (
+              <div
+                key={idx}
+                style={{
+                  fontFamily: 'var(--ucs-font-code)',
+                  fontSize: '0.8125rem',
+                  padding: '3px 8px',
+                  borderRadius: '4px',
+                  background:
+                    line.kind === 'added'
+                      ? 'var(--ucs-color-success-bg)'
+                      : line.kind === 'removed'
+                        ? 'var(--ucs-color-danger-bg)'
+                        : undefined,
+                }}
+              >
+                {line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '- ' : '  '}
+                {line.text || ' '}
+              </div>
+            ))}
           </div>
         ) : null}
       </Dialog>

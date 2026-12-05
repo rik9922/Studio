@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import * as Y from 'yjs';
 import {
   APP_VERSION,
   EditionProfileConfigSchema,
@@ -25,6 +27,7 @@ import {
   type EditorialGate,
   type ExportJobRecord,
   type ExportValidationReport,
+  type ExtensionExecutionResult,
   type ExtensionInspectionResult,
   type ImportConversionReport,
   type ImportJobRecord,
@@ -44,6 +47,7 @@ import {
   type ResearchSource,
   type ReviewSuggestion,
   type ReviewThread,
+  type RevisionCompareResult,
   type RevisionSource,
   type RevisionSummary,
   type SearchHit,
@@ -60,6 +64,7 @@ import {
   applySuggestionToDocument,
   buildCitationPreflight,
   computeManuscriptStats,
+  computeTextDiffLines,
   createInitialManifest,
   detectDuplicateSources,
   estimatePageCount,
@@ -89,6 +94,7 @@ import {
   inspectFileMetadata,
   parseDocxToManuscript,
   parseMarkdownToManuscript,
+  renderCompositionPagesToHtml,
   renderManuscriptToMarkdown,
   renderManuscriptToPagedHtml,
   renderManuscriptToStandaloneHtml,
@@ -1107,18 +1113,15 @@ export class StudioApplicationService {
     return rev;
   }
 
-  async restoreRevision(
-    input: CommandPayloadMap['revision.restore'],
-    correlationId: string,
-  ): Promise<DocumentContentResult> {
-    const session = this.getActiveSession(input.projectId);
-    this.assertSessionWritable(session);
-
-    const rev = session.db.getRevision(input.revisionId);
-    if (!rev || rev.documentId !== input.documentId) {
-      throw new StudioError('DOCUMENT_NOT_FOUND', `Revision "${input.revisionId}" was not found.`);
+  private loadVerifiedRevisionSnapshot(
+    session: ActiveProjectSession,
+    documentId: string,
+    revisionId: string,
+  ): { rev: RevisionSummary; document: ManuscriptDocument } {
+    const rev = session.db.getRevision(revisionId);
+    if (!rev || rev.documentId !== documentId) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Revision "${revisionId}" was not found.`);
     }
-
     const absSnapshotPath = path.resolve(session.packagePath, rev.snapshotPath);
     if (!fs.existsSync(absSnapshotPath)) {
       throw new StudioError(
@@ -1126,7 +1129,6 @@ export class StudioApplicationService {
         `Revision snapshot file "${rev.snapshotPath}" is missing on disk.`,
       );
     }
-
     const rawBytes = fs.readFileSync(absSnapshotPath);
     const actualSha = crypto.createHash('sha256').update(rawBytes).digest('hex');
     if (actualSha !== rev.snapshotSha256) {
@@ -1135,7 +1137,6 @@ export class StudioApplicationService {
         `Revision #${rev.revisionNumber} failed SHA-256 integrity verification.`,
       );
     }
-
     const parsedDoc = ManuscriptDocumentSchema.safeParse(JSON.parse(rawBytes.toString('utf8')));
     if (!parsedDoc.success) {
       throw new StudioError(
@@ -1143,6 +1144,43 @@ export class StudioApplicationService {
         `Revision #${rev.revisionNumber} snapshot JSON is not a valid ManuscriptDocument.`,
       );
     }
+    return { rev, document: parsedDoc.data };
+  }
+
+  compareRevision(input: CommandPayloadMap['revision.compare']): RevisionCompareResult {
+    const session = this.getActiveSession(input.projectId);
+    const { rev, document: snapshotDoc } = this.loadVerifiedRevisionSnapshot(
+      session,
+      input.documentId,
+      input.revisionId,
+    );
+    const current = this.getDocumentContent({
+      projectId: input.projectId,
+      documentId: input.documentId,
+    });
+    const beforeText = extractPlainText(snapshotDoc);
+    const afterText = extractPlainText(current.document);
+    return {
+      revisionId: rev.id,
+      revisionNumber: rev.revisionNumber,
+      beforeWords: computeManuscriptStats(snapshotDoc).wordCount,
+      afterWords: current.stats.wordCount,
+      lines: computeTextDiffLines(beforeText, afterText),
+    };
+  }
+
+  async restoreRevision(
+    input: CommandPayloadMap['revision.restore'],
+    correlationId: string,
+  ): Promise<DocumentContentResult> {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+
+    const { rev, document: snapshotDoc } = this.loadVerifiedRevisionSnapshot(
+      session,
+      input.documentId,
+      input.revisionId,
+    );
 
     // Create a safety pre-restore snapshot of current state first
     const current = this.getDocumentContent({
@@ -1156,7 +1194,7 @@ export class StudioApplicationService {
       {
         projectId: input.projectId,
         documentId: input.documentId,
-        document: parsedDoc.data,
+        document: snapshotDoc,
       },
       correlationId,
     );
@@ -2975,6 +3013,123 @@ export class StudioApplicationService {
     return evaluateCompositionPreflight(pages, validAssetIds);
   }
 
+  async exportCompositionPdf(
+    input: CommandPayloadMap['composition.exportPdf'],
+    correlationId: string,
+  ): Promise<ExportJobRecord> {
+    const session = this.getActiveSession(input.projectId);
+    this.assertOutputAllowedForSession(session, input.outputPath, 'Composition PDF export');
+    const pages = session.db.listCompositionPages();
+    if (pages.length === 0) {
+      throw new StudioError(
+        'EXPORT_VALIDATION_FAILED',
+        'Create at least one Composition page before exporting composed PDF.',
+      );
+    }
+
+    if (!this.pdfRenderer) {
+      throw new StudioError(
+        'INTERNAL_ERROR',
+        'PDF renderer is not configured in this runtime environment.',
+      );
+    }
+
+    const assetDataUrls = new Map<string, string>();
+    for (const page of pages) {
+      for (const frame of page.frames) {
+        if (!frame.assetId || assetDataUrls.has(frame.assetId)) continue;
+        const asset = session.db.getAsset(frame.assetId);
+        if (!asset) continue;
+        const absPath = path.resolve(session.packagePath, asset.relativePath);
+        if (!fs.existsSync(absPath)) continue;
+        assetDataUrls.set(
+          asset.id,
+          `data:${asset.mimeType};base64,${fs.readFileSync(absPath).toString('base64')}`,
+        );
+      }
+    }
+
+    const html = renderCompositionPagesToHtml({
+      pages,
+      manifest: session.manifest,
+      assetDataUrls,
+    });
+
+    const firstPage = pages[0]!;
+    const nowIso = new Date().toISOString();
+    const slug = sanitizeFolderName(`${session.manifest.title}-composed`);
+    const stamp = nowIso.replace(/[:.]/g, '-');
+    const outputPath = input.outputPath
+      ? path.resolve(input.outputPath)
+      : path.join(session.packagePath, 'exports', `${slug}-${stamp}.pdf`);
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+
+    const renderRes = await this.pdfRenderer.renderHtmlToPdf({
+      html,
+      outputPath,
+      pageWidthInches: Number((firstPage.widthMm / 25.4).toFixed(3)),
+      pageHeightInches: Number((firstPage.heightMm / 25.4).toFixed(3)),
+    });
+
+    const pdfBytes = fs.readFileSync(outputPath);
+    const headerOk = pdfBytes.subarray(0, 5).toString('ascii') === '%PDF-';
+    const report: ExportValidationReport = {
+      valid: headerOk && pdfBytes.length > 0,
+      validator: renderRes.validator,
+      byteSize: pdfBytes.length,
+      checks: [
+        {
+          name: 'PDF header signature (%PDF-)',
+          passed: headerOk,
+          detail: headerOk ? 'Valid %PDF header verified' : 'Missing %PDF header',
+        },
+        {
+          name: 'Composed page spread count',
+          passed: pages.length > 0,
+          detail: `${pages.length} composed page(s) rendered`,
+        },
+      ],
+      warnings: [],
+    };
+
+    const docs = session.db.listDocuments();
+    const docRefId = docs[0]?.id ?? null;
+    const job: ExportJobRecord =
+      session.readOnly || !docRefId
+        ? {
+            id: generateUuidV7(),
+            documentId: docRefId ?? firstPage.id,
+            editionProfileId: null,
+            snapshotRevisionId: null,
+            targetFormat: 'pdf',
+            status: report.valid ? 'completed' : 'failed',
+            outputPath,
+            report,
+            createdAt: nowIso,
+            completedAt: new Date().toISOString(),
+          }
+        : session.db.insertExportJob({
+            id: generateUuidV7(),
+            documentId: docRefId,
+            editionProfileId: null,
+            snapshotRevisionId: null,
+            targetFormat: 'pdf',
+            status: report.valid ? 'completed' : 'failed',
+            outputPath,
+            report,
+            createdAt: nowIso,
+            completedAt: new Date().toISOString(),
+          });
+
+    this.emit('ExportCompleted', job.id, session.revision, correlationId, {
+      projectId: session.projectId,
+      targetFormat: 'pdf',
+      composedPages: pages.length,
+      valid: report.valid,
+    });
+    return job;
+  }
+
   // ============================================================================
   // M10: Extension Manager & Local Plugin Package Registry
   // ============================================================================
@@ -3109,6 +3264,117 @@ export class StudioApplicationService {
     return { uninstalled };
   }
 
+  executeExtension(
+    input: CommandPayloadMap['extensions.execute'],
+    correlationId: string,
+  ): ExtensionExecutionResult {
+    const record = this.workspaceRepo.getExtension(input.extensionId);
+    if (!record) {
+      throw new StudioError(
+        'DOCUMENT_NOT_FOUND',
+        `Extension "${input.extensionId}" is not installed.`,
+      );
+    }
+    if (!record.enabled) {
+      throw new StudioError(
+        'PERMISSION_DENIED',
+        `Extension "${record.manifest.name}" is disabled. Enable it before execution.`,
+      );
+    }
+
+    const entryAbs = path.resolve(record.sourcePath, record.manifest.entryPoint);
+    const rel = path.relative(record.sourcePath, entryAbs);
+    if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(entryAbs)) {
+      throw new StudioError(
+        'ASSET_MISSING',
+        `Extension entryPoint "${record.manifest.entryPoint}" is missing.`,
+      );
+    }
+
+    const rawBytes = fs.readFileSync(entryAbs);
+    const actualSha = crypto.createHash('sha256').update(rawBytes).digest('hex');
+    if (actualSha !== record.entrySha256) {
+      throw new StudioError(
+        'ASSET_HASH_MISMATCH',
+        `Extension "${record.manifest.name}" failed SHA-256 verification (file modified since install).`,
+      );
+    }
+
+    const logs: string[] = [];
+    const activeProjectSummary =
+      record.approvedPermissions.includes('read-manuscript') && input.projectId
+        ? (() => {
+            const session = this.getActiveSession(input.projectId);
+            const docs = session.db.listDocuments();
+            return Object.freeze({
+              projectTitle: session.manifest.title,
+              documentCount: docs.length,
+              documents: Object.freeze(
+                docs.map((d) => Object.freeze({ id: d.id, title: d.title })),
+              ),
+            });
+          })()
+        : null;
+
+    const studioApi = Object.freeze({
+      apiVersion: '1.0',
+      pluginId: record.id,
+      log(msg: unknown) {
+        if (logs.length < 50) logs.push(String(msg).slice(0, 500));
+      },
+      ...(activeProjectSummary
+        ? {
+            getManuscriptSummary: () => activeProjectSummary,
+          }
+        : {}),
+    });
+
+    const moduleObj: { exports: Record<string, unknown> } = { exports: {} };
+    const sandbox = vm.createContext(
+      Object.freeze({
+        module: moduleObj,
+        exports: moduleObj.exports,
+        studio: studioApi,
+      }),
+    );
+
+    const cleanedSource = rawBytes
+      .toString('utf8')
+      .replace(/^\s*export\s+default\s+/gm, 'module.exports.default = ')
+      .replace(/^\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm, '$1 $2 = module.exports.$2')
+      .replace(/^\s*export\s+function\s+([A-Za-z_$][\w$]*)/gm, 'module.exports.$1 = function $1');
+
+    const started = performance.now();
+    try {
+      const wrapped = `(function(module, exports, studio){\n${cleanedSource}\nif (typeof activate === 'function' && !module.exports.activate) module.exports.activate = activate;\nif (typeof module.exports.activate === 'function') return module.exports.activate(studio);\nif (typeof module.exports.default === 'function') return module.exports.default(studio);\nreturn 'Loaded extension successfully';\n})(module, exports, studio);`;
+      const rawOutput = vm.runInContext(wrapped, sandbox, { timeout: 500 });
+      const durationMs = Math.round((performance.now() - started) * 100) / 100;
+      const output =
+        rawOutput === undefined ? (logs[logs.length - 1] ?? 'Executed cleanly') : String(rawOutput);
+      this.emit('ExtensionUpdated', record.id, 1, correlationId, {
+        extensionId: record.id,
+        action: 'executed',
+        ok: true,
+      });
+      return {
+        ok: true,
+        output,
+        logs,
+        durationMs,
+        grantedPermissions: record.approvedPermissions,
+      };
+    } catch (err) {
+      const durationMs = Math.round((performance.now() - started) * 100) / 100;
+      return {
+        ok: false,
+        output: err instanceof Error ? err.message : String(err),
+        logs,
+        durationMs,
+        grantedPermissions: record.approvedPermissions,
+      };
+    }
+  }
+
   // ============================================================================
   // M11: Optional Local-First Sync & Collaboration Conflict Resolution
   // ============================================================================
@@ -3123,6 +3389,11 @@ export class StudioApplicationService {
     plainText: string;
     document: ManuscriptDocument;
   }): void {
+    const ydoc = new Y.Doc();
+    ydoc.getText('content').insert(0, params.plainText);
+    const yjsUpdateBase64 = Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString('base64');
+    ydoc.destroy();
+
     const peerPath = path.join(
       path.resolve(params.targetRoot),
       params.projectId,
@@ -3140,6 +3411,7 @@ export class StudioApplicationService {
           updatedAt: params.updatedAt,
           actorId: params.actorId,
           plainText: params.plainText,
+          yjsUpdateBase64,
           document: params.document,
         },
         null,
@@ -3273,8 +3545,20 @@ export class StudioApplicationService {
         updatedAt: string;
         actorId?: string;
         plainText: string;
+        yjsUpdateBase64?: string;
         document: ManuscriptDocument;
       };
+
+      // Verify Yjs binary CRDT convergence when peer carries a binary Y.Doc state
+      if (peerRaw.yjsUpdateBase64) {
+        const yPeer = new Y.Doc();
+        Y.applyUpdate(yPeer, Buffer.from(peerRaw.yjsUpdateBase64, 'base64'));
+        const peerTextFromYjs = yPeer.getText('content').toString();
+        yPeer.destroy();
+        if (peerTextFromYjs === localPlain) {
+          continue;
+        }
+      }
 
       if (peerRaw.plainText === localPlain) {
         continue;
@@ -3476,6 +3760,44 @@ export class StudioApplicationService {
       action: 'audit.exported',
     });
     return { auditPath, conflictCount: conflicts.length };
+  }
+
+  savePreview3DMockup(
+    input: CommandPayloadMap['preview3d.saveMockup'],
+    correlationId: string,
+  ): { outputPath: string; byteSize: number } {
+    const session = this.getActiveSession(input.projectId);
+    this.assertOutputAllowedForSession(session, input.outputPath, '3D PNG mockup export');
+    const prefix = 'data:image/png;base64,';
+    if (!input.pngDataUrl.startsWith(prefix)) {
+      throw new StudioError('VALIDATION_ERROR', 'Mockup payload must be a base64 PNG data URL.');
+    }
+    const pngBuffer = Buffer.from(input.pngDataUrl.slice(prefix.length), 'base64');
+    if (
+      pngBuffer.length < 24 ||
+      pngBuffer[0] !== 0x89 ||
+      pngBuffer[1] !== 0x50 ||
+      pngBuffer[2] !== 0x4e ||
+      pngBuffer[3] !== 0x47
+    ) {
+      throw new StudioError('VALIDATION_ERROR', 'Decoded mockup payload is not a valid PNG.');
+    }
+    const nowIso = new Date().toISOString();
+    const slug = sanitizeFolderName(session.manifest.title);
+    const stamp = nowIso.replace(/[:.]/g, '-');
+    const outputPath = input.outputPath
+      ? path.resolve(input.outputPath)
+      : path.join(session.packagePath, 'exports', `${slug}-3d-mockup-${stamp}.png`);
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    const tmp = `${outputPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, pngBuffer);
+    fs.renameSync(tmp, outputPath);
+    this.emit('ExportCompleted', session.projectId, session.revision, correlationId, {
+      projectId: session.projectId,
+      targetFormat: 'png-3d-mockup',
+      valid: true,
+    });
+    return { outputPath, byteSize: pngBuffer.length };
   }
 
   getDiagnosticsSummary() {

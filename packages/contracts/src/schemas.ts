@@ -26,6 +26,7 @@ import {
   type PickFileResult,
   type PickSavePathResult,
   type PreflightReport,
+  type RevisionCompareResult,
   type RevisionSummary,
   type SearchHit,
 } from './manuscript-schemas.js';
@@ -58,6 +59,7 @@ import {
 import {
   CompositionCreatePagePayloadSchema,
   CompositionDeletePagePayloadSchema,
+  CompositionExportPdfPayloadSchema,
   CompositionListPagesPayloadSchema,
   type CompositionPage,
   CompositionPreflightPayloadSchema,
@@ -66,12 +68,15 @@ import {
   CompositionUpdatePagePayloadSchema,
 } from './composition-schemas.js';
 import {
+  type ExtensionExecutionResult,
   type ExtensionInspectionResult,
+  ExtensionsExecutePayloadSchema,
   ExtensionsInspectPayloadSchema,
   ExtensionsInstallLocalPayloadSchema,
   ExtensionsSetEnabledPayloadSchema,
   ExtensionsUninstallPayloadSchema,
   type InstalledExtensionRecord,
+  Preview3DSaveMockupPayloadSchema,
   type SyncConfig,
   SyncConfigurePayloadSchema,
   type SyncConflictRecord,
@@ -759,6 +764,7 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'revision.list': RevisionListPayloadSchema,
   'revision.create': RevisionCreatePayloadSchema,
   'revision.restore': RevisionRestorePayloadSchema,
+  'revision.compare': RevisionRestorePayloadSchema,
   'asset.list': AssetListPayloadSchema,
   'asset.import': AssetImportPayloadSchema,
   'asset.readDataUrl': AssetReadDataUrlPayloadSchema,
@@ -788,6 +794,7 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'composition.deletePage': CompositionDeletePagePayloadSchema,
   'composition.saveFrames': CompositionSaveFramesPayloadSchema,
   'composition.preflight': CompositionPreflightPayloadSchema,
+  'composition.exportPdf': CompositionExportPdfPayloadSchema,
   'research.listSources': ResearchProjectPayloadSchema,
   'research.createSource': ResearchCreateSourcePayloadSchema,
   'research.updateSource': ResearchUpdateSourcePayloadSchema,
@@ -812,12 +819,14 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'extensions.installLocal': ExtensionsInstallLocalPayloadSchema,
   'extensions.setEnabled': ExtensionsSetEnabledPayloadSchema,
   'extensions.uninstall': ExtensionsUninstallPayloadSchema,
+  'extensions.execute': ExtensionsExecutePayloadSchema,
   'sync.getStatus': SyncProjectPayloadSchema,
   'sync.configure': SyncConfigurePayloadSchema,
   'sync.runNow': SyncProjectPayloadSchema,
   'sync.listConflicts': SyncProjectPayloadSchema,
   'sync.resolveConflict': SyncResolveConflictPayloadSchema,
   'sync.exportAuditLog': SyncExportAuditLogPayloadSchema,
+  'preview3d.saveMockup': Preview3DSaveMockupPayloadSchema,
   'diagnostics.getSummary': EmptyPayloadSchema,
 } as const;
 
@@ -879,6 +888,7 @@ export interface CommandResultMap {
   'revision.list': RevisionSummary[];
   'revision.create': RevisionSummary;
   'revision.restore': DocumentContentResult;
+  'revision.compare': RevisionCompareResult;
   'asset.list': AssetRecord[];
   'asset.import': AssetRecord;
   'asset.readDataUrl': { dataUrl: string; mimeType: string };
@@ -908,6 +918,7 @@ export interface CommandResultMap {
   'composition.deletePage': { deleted: boolean };
   'composition.saveFrames': CompositionPage;
   'composition.preflight': CompositionPreflightReport;
+  'composition.exportPdf': ExportJobRecord;
   'research.listSources': ResearchSource[];
   'research.createSource': ResearchSource;
   'research.updateSource': ResearchSource;
@@ -935,6 +946,7 @@ export interface CommandResultMap {
   'extensions.installLocal': InstalledExtensionRecord;
   'extensions.setEnabled': InstalledExtensionRecord;
   'extensions.uninstall': { uninstalled: boolean };
+  'extensions.execute': ExtensionExecutionResult;
   'sync.getStatus': SyncConfig;
   'sync.configure': SyncConfig;
   'sync.runNow': SyncRunResult;
@@ -944,6 +956,7 @@ export interface CommandResultMap {
     updatedDocument?: DocumentContentResult;
   };
   'sync.exportAuditLog': { auditPath: string; conflictCount: number };
+  'preview3d.saveMockup': { outputPath: string; byteSize: number };
   'diagnostics.getSummary': DiagnosticsSummary;
 }
 

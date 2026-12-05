@@ -141,6 +141,22 @@ export const ExtensionsUninstallPayloadSchema = z
   })
   .strict();
 
+export const ExtensionsExecutePayloadSchema = z
+  .object({
+    extensionId: z.string().min(1).max(128),
+    projectId: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+export const ExtensionExecutionResultSchema = z.object({
+  ok: z.boolean(),
+  output: z.string(),
+  logs: z.array(z.string()),
+  durationMs: z.number().nonnegative(),
+  grantedPermissions: z.array(ExtensionPermissionSchema),
+});
+export type ExtensionExecutionResult = z.infer<typeof ExtensionExecutionResultSchema>;
+
 export const SyncProjectPayloadSchema = z
   .object({
     projectId: z.string().min(1).max(128),
@@ -168,6 +184,14 @@ export const SyncResolveConflictPayloadSchema = z
 export const SyncExportAuditLogPayloadSchema = z
   .object({
     projectId: z.string().min(1).max(128),
+    outputPath: z.string().trim().min(1).max(1024).optional(),
+  })
+  .strict();
+
+export const Preview3DSaveMockupPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    pngDataUrl: z.string().min(32).max(12_000_000),
     outputPath: z.string().trim().min(1).max(1024).optional(),
   })
   .strict();

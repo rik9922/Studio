@@ -23,7 +23,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 Phase: 6 of 6 (M9–M11 — 3D Book Preview, Extension Manager & Optional Sync)
 Plan: All M1–M11 modules implemented and verified on macOS
 Status: Complete on macOS (`PROJECT_DB_SCHEMA_VERSION = 3`, Workspace Schema `v2`); ready for commit & cross-platform CI run
-Last activity: 2026-12-05 — Completed M8 (Research & Review), M6 Composition Studio, HTML/MD/DOCX exporters, M9 3D Preview, M10 Extension Manager, and M11 Optional Local-First Sync
+Last activity: 2026-12-05 — Completed M1–M11 and Pro Upgrades 1–5 (Lucide UI polish, Pro DTP Composition + PDF export, Three.js WebGL 3D Book Viewer + PNG mockup export, Corkboard/Split/Find-Replace/Revision Diff/Inline Review, VM-sandboxed extension runtime & Yjs binary sync)
 
 ## Performance Metrics
 

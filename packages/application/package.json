@@ -19,6 +19,7 @@
     "@ucs/contracts": "workspace:*",
     "@ucs/domain": "workspace:*",
     "@ucs/project-format": "workspace:*",
+    "yjs": "^13.6.33",
     "zod": "3.25.76"
   },
   "devDependencies": {

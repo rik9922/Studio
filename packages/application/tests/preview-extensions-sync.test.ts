@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
 import { APP_VERSION, type ManuscriptDocument } from '@ucs/contracts';
 import {
   computeBook3DGeometry,
@@ -279,6 +280,163 @@ describe('M9 3D Preview, M10 Extension Manager, and M11 Optional Local-First Syn
       );
       expect(audit.conflictCount).toBe(1);
       expect(fs.existsSync(audit.auditPath)).toBe(true);
+
+      // Verify real Y.Doc CRDT binary update serialization inside peer sync snapshot
+      const finalSyncSnapshot = JSON.parse(fs.readFileSync(peerPath, 'utf8')) as {
+        yjsUpdateBase64?: string;
+        plainText: string;
+      };
+      expect(typeof finalSyncSnapshot.yjsUpdateBase64).toBe('string');
+      expect((finalSyncSnapshot.yjsUpdateBase64 ?? '').length).toBeGreaterThan(0);
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(
+        ydoc,
+        new Uint8Array(Buffer.from(finalSyncSnapshot.yjsUpdateBase64!, 'base64')),
+      );
+      expect(ydoc.getText('content').toString()).toContain(
+        'Merged author + collaborator sentence.',
+      );
+      ydoc.destroy();
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('executes extensions in an isolated VM sandbox, verifies SHA-256 tamper protection, and compares revisions visually (Upgrades 4-5)', async () => {
+    const { root, workspaceDir, service, workspaceRepo, invoke } = createHarness();
+    try {
+      const created = await invoke<{
+        manifest: { projectId: string };
+        documents: Array<{ id: string }>;
+      }>('project.create', {
+        title: 'Sandbox & Diff Book',
+        projectType: 'book',
+        parentDirectory: workspaceDir,
+      });
+      const projectId = created.manifest.projectId;
+      const docId = created.documents[0]!.id;
+
+      // Save Rev 1, edit content, save again, and run visual diff
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: docId,
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Original opening line.' }] },
+          ],
+        },
+      });
+      const rev1 = await invoke<{ id: string; revisionNumber: number }>('revision.create', {
+        projectId,
+        documentId: docId,
+        source: 'manual',
+      });
+
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: docId,
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: 'Revised dramatic opening line.' }],
+            },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Added second paragraph.' }] },
+          ],
+        },
+      });
+
+      const diff = await invoke<{
+        revisionId: string;
+        revisionNumber: number;
+        beforeWords: number;
+        afterWords: number;
+        lines: Array<{ kind: string; text: string }>;
+      }>('revision.compare', {
+        projectId,
+        documentId: docId,
+        revisionId: rev1.id,
+      });
+      expect(diff.revisionNumber).toBe(rev1.revisionNumber);
+      expect(diff.beforeWords).toBe(3);
+      expect(diff.afterWords).toBe(7);
+      expect(
+        diff.lines.some((l) => l.kind === 'removed' && l.text.includes('Original opening')),
+      ).toBe(true);
+      expect(
+        diff.lines.some((l) => l.kind === 'added' && l.text.includes('Added second paragraph')),
+      ).toBe(true);
+
+      // Install and run an extension in the VM sandbox
+      const extDir = path.join(root, 'vm-wordcount-plugin');
+      fs.mkdirSync(extDir, { recursive: true });
+      const entryPath = path.join(extDir, 'index.js');
+      fs.writeFileSync(
+        entryPath,
+        [
+          'export function activate(studio) {',
+          '  const hasNodeProcess = typeof process !== "undefined";',
+          '  const hasRequire = typeof require !== "undefined";',
+          '  const summary = studio.getManuscriptSummary();',
+          '  studio.log("Scanned " + summary.documentCount + " docs");',
+          '  return JSON.stringify({ hasNodeProcess, hasRequire, title: summary.projectTitle });',
+          '}',
+        ].join('\n'),
+      );
+      fs.writeFileSync(
+        path.join(extDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'studio.vm-inspector',
+          name: 'VM Inspector',
+          version: '1.0.0',
+          apiVersion: '1.0',
+          description: 'Sandboxed manuscript summary reader.',
+          author: 'UCS',
+          entryPoint: 'index.js',
+          permissions: ['read-manuscript'],
+          capabilities: ['inspector'],
+        }),
+      );
+
+      await invoke('extensions.installLocal', {
+        packagePath: extDir,
+        approvedPermissions: ['read-manuscript'],
+      });
+
+      const execResult = await invoke<{
+        ok: boolean;
+        output: string;
+        logs: string[];
+        grantedPermissions: string[];
+      }>('extensions.execute', {
+        extensionId: 'studio.vm-inspector',
+        projectId,
+      });
+      expect(execResult.ok).toBe(true);
+      expect(execResult.grantedPermissions).toContain('read-manuscript');
+      expect(execResult.logs).toContain('Scanned 1 docs');
+      const parsedOut = JSON.parse(execResult.output) as {
+        hasNodeProcess: boolean;
+        hasRequire: boolean;
+        title: string;
+      };
+      expect(parsedOut.hasNodeProcess).toBe(false);
+      expect(parsedOut.hasRequire).toBe(false);
+      expect(parsedOut.title).toBe('Sandbox & Diff Book');
+
+      // Tampering with the extension entry file on disk must trip SHA-256 verification
+      fs.writeFileSync(entryPath, 'export function activate() { return "tampered"; }\n');
+      await expect(
+        invoke('extensions.execute', {
+          extensionId: 'studio.vm-inspector',
+          projectId,
+        }),
+      ).rejects.toThrow(/ASSET_HASH_MISMATCH/);
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();

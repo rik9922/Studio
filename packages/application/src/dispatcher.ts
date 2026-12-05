@@ -253,6 +253,8 @@ export class CommandDispatcher {
           payload as CommandPayloadMap['revision.restore'],
           correlationId,
         );
+      case 'revision.compare':
+        return this.service.compareRevision(payload as CommandPayloadMap['revision.compare']);
       case 'asset.list':
         return this.service.listAssets((payload as CommandPayloadMap['asset.list']).projectId);
       case 'asset.import':
@@ -372,6 +374,11 @@ export class CommandDispatcher {
         return this.service.runCompositionPreflight(
           (payload as CommandPayloadMap['composition.preflight']).projectId,
         );
+      case 'composition.exportPdf':
+        return this.service.exportCompositionPdf(
+          payload as CommandPayloadMap['composition.exportPdf'],
+          correlationId,
+        );
       case 'research.listSources':
         return this.service.listResearchSources(
           (payload as CommandPayloadMap['research.listSources']).projectId,
@@ -478,6 +485,11 @@ export class CommandDispatcher {
           payload as CommandPayloadMap['extensions.uninstall'],
           correlationId,
         );
+      case 'extensions.execute':
+        return this.service.executeExtension(
+          payload as CommandPayloadMap['extensions.execute'],
+          correlationId,
+        );
       case 'sync.getStatus':
         return this.service.getSyncStatus(
           (payload as CommandPayloadMap['sync.getStatus']).projectId,
@@ -504,6 +516,11 @@ export class CommandDispatcher {
       case 'sync.exportAuditLog':
         return this.service.exportSyncAuditLog(
           payload as CommandPayloadMap['sync.exportAuditLog'],
+          correlationId,
+        );
+      case 'preview3d.saveMockup':
+        return this.service.savePreview3DMockup(
+          payload as CommandPayloadMap['preview3d.saveMockup'],
           correlationId,
         );
       case 'diagnostics.getSummary':

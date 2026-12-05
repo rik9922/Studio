@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type {
+  ExtensionExecutionResult,
   ExtensionInspectionResult,
   ExtensionPermission,
   InstalledExtensionRecord,
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
+import { Play } from 'lucide-react';
 import { invokeCommand } from '../ipc-client.js';
 
 const PERMISSION_DESCRIPTIONS: Record<ExtensionPermission, string> = {
@@ -15,11 +17,15 @@ const PERMISSION_DESCRIPTIONS: Record<ExtensionPermission, string> = {
   'network-sync': 'Transmit data to user-configured external endpoints',
 };
 
-export function ExtensionsView(): React.ReactElement {
+export function ExtensionsView({ projectId }: { projectId?: string }): React.ReactElement {
   const [extensions, setExtensions] = useState<InstalledExtensionRecord[]>([]);
   const [packagePath, setPackagePath] = useState('');
   const [inspection, setInspection] = useState<ExtensionInspectionResult | null>(null);
   const [approvedPerms, setApprovedPerms] = useState<Set<ExtensionPermission>>(new Set());
+  const [execResult, setExecResult] = useState<{
+    extensionName: string;
+    result: ExtensionExecutionResult;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{
     tone: 'info' | 'success' | 'danger';
@@ -136,12 +142,38 @@ export function ExtensionsView(): React.ReactElement {
     setStatusMsg(null);
     try {
       await invokeCommand('extensions.uninstall', { extensionId: ext.id });
+      setExecResult(null);
       setStatusMsg({ tone: 'info', text: `Uninstalled "${ext.manifest.name}".` });
       await loadExtensions();
     } catch (err) {
       setStatusMsg({
         tone: 'danger',
         text: err instanceof Error ? err.message : 'Failed to uninstall extension.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunInSandbox = async (ext: InstalledExtensionRecord) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const result = await invokeCommand('extensions.execute', {
+        extensionId: ext.id,
+        ...(projectId ? { projectId } : {}),
+      });
+      setExecResult({ extensionName: ext.manifest.name, result });
+      setStatusMsg({
+        tone: result.ok ? 'success' : 'danger',
+        text: result.ok
+          ? `Executed "${ext.manifest.name}" in isolated sandbox (${result.durationMs}ms).`
+          : `Extension "${ext.manifest.name}" execution halted: ${result.output}`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Sandbox execution failed.',
       });
     } finally {
       setBusy(false);
@@ -319,6 +351,18 @@ export function ExtensionsView(): React.ReactElement {
                   </span>
                 </div>
                 <div className="studio-row">
+                  {ext.enabled ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      data-testid={`run-ext-${ext.id}`}
+                      onClick={() => void handleRunInSandbox(ext)}
+                    >
+                      <Play size={12} style={{ marginRight: 4 }} />
+                      Run in Sandbox
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     disabled={busy}
@@ -342,6 +386,25 @@ export function ExtensionsView(): React.ReactElement {
           </div>
         )}
       </div>
+
+      {execResult ? (
+        <div className="studio-card studio-stack" data-testid="extensions-sandbox-output">
+          <div className="studio-row studio-row--between">
+            <strong>Sandbox Execution Result: {execResult.extensionName}</strong>
+            <Badge tone={execResult.result.ok ? 'success' : 'danger'}>
+              {execResult.result.ok ? 'Isolated OK' : 'Halted'} · {execResult.result.durationMs}ms
+            </Badge>
+          </div>
+          <div style={{ fontSize: '0.875rem' }}>
+            <strong>Output:</strong> <code>{execResult.result.output}</code>
+          </div>
+          {execResult.result.logs.length > 0 ? (
+            <pre style={{ margin: 0, fontSize: '0.8125rem' }}>
+              {execResult.result.logs.join('\n')}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
