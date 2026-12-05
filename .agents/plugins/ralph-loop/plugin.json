@@ -1,0 +1,11 @@
+{
+  "name": "ralph-loop",
+  "displayName": "Ralph Loop",
+  "version": "1.0.0",
+  "description": "Iterative, self-referential autonomous development loop (Ralph Wiggum pattern) with Antigravity Stop-hook continuation and completion promises.",
+  "suggestedPrompts": [
+    "Start a ralph-loop to implement the current GSD phase until all tests pass",
+    "Run a ralph-loop with max 10 iterations and completion promise DONE",
+    "Cancel the active ralph-loop in this workspace"
+  ]
+}

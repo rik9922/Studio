@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+early_access: false
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  changed_files_summary: true
+  sequence_diagrams: true
+  estimate_code_review_effort: true
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "[WIP]"
+      - "DO NOT MERGE"
+
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+    - "!**/build/**"
+    - "!**/.planning/**"
+    - "!**/.ralph/**"
+    - "!**/.agents/**"
+    - "!**/.agent/**"
+    - "!**/.claude/**"
+    - "!**/package-lock.json"
+    - "!**/pnpm-lock.yaml"
+    - "!**/yarn.lock"
+
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        Verify explicit error handling, input validation, protection against injection/path-traversal bugs, edge-case coverage, and accompanying unit/integration tests.
+    - path: "**/*.{sh,bash}"
+      instructions: |
+        Require strict error handling (set -euo pipefail), proper variable quoting, safe temporary files (mktemp), and macOS/Linux portability (avoid GNU-only sed -i flags).
+
+chat:
+  auto_reply: true
