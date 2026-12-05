@@ -41,7 +41,46 @@ import {
   Columns2,
   Kanban,
   MessageSquarePlus,
+  PenLine,
 } from 'lucide-react';
+
+const STUDIO_PERSONAS: ReadonlyArray<{
+  id: string;
+  label: string;
+  tab: string;
+  icon: typeof PenLine;
+  matches: (tabId: string) => boolean;
+}> = [
+  {
+    id: 'write',
+    label: 'Write',
+    tab: 'overview',
+    icon: PenLine,
+    matches: (t) => t === 'overview' || t.startsWith('doc:') || t === 'review' || t === 'search',
+  },
+  {
+    id: 'research',
+    label: 'Research',
+    tab: 'research',
+    icon: BookOpen,
+    matches: (t) => t === 'research',
+  },
+  {
+    id: 'layout',
+    label: 'Layout',
+    tab: 'composition',
+    icon: Layers,
+    matches: (t) => t === 'composition',
+  },
+  {
+    id: 'publish',
+    label: 'Publish',
+    tab: 'publish',
+    icon: BookMarked,
+    matches: (t) => t === 'publish',
+  },
+  { id: '3d', label: '3D Book', tab: 'preview3d', icon: Box, matches: (t) => t === 'preview3d' },
+];
 import { AssetsStudioView } from './AssetsStudioView.js';
 import { CompositionStudioView } from './CompositionStudioView.js';
 import { ExtensionsView } from './ExtensionsView.js';
@@ -70,6 +109,7 @@ export function WorkspaceView(): React.ReactElement | null {
   const closeTab = useStudioStore((s) => s.closeTab);
   const createDocument = useStudioStore((s) => s.createDocument);
   const renameDocument = useStudioStore((s) => s.renameDocument);
+  const updateDocumentGoal = useStudioStore((s) => s.updateDocumentGoal);
   const deleteDocument = useStudioStore((s) => s.deleteDocument);
   const createSection = useStudioStore((s) => s.createSection);
   const updateSection = useStudioStore((s) => s.updateSection);
@@ -128,6 +168,9 @@ export function WorkspaceView(): React.ReactElement | null {
   const [docSuggestions, setDocSuggestions] = useState<ReviewSuggestion[]>([]);
   const [inlineCommentBody, setInlineCommentBody] = useState('');
   const [wordGoal, setWordGoal] = useState(1500);
+  const [draggedSectionId, setDraggedSectionId] = useState<string | null>(null);
+  const [dragOverSectionId, setDragOverSectionId] = useState<string | null>(null);
+  const [synopsisDrafts, setSynopsisDrafts] = useState<Record<string, string>>({});
   const [revisionDiff, setRevisionDiff] = useState<RevisionCompareResult | null>(null);
 
   const isMac =
@@ -298,9 +341,28 @@ export function WorkspaceView(): React.ReactElement | null {
     [refreshActiveDocuments],
   );
 
+  useEffect(() => {
+    if (!activeDocument) return;
+    setWordGoal(activeDocument.wordGoal ?? 1500);
+    setSynopsisDrafts(
+      Object.fromEntries(activeDocument.sections.map((s) => [s.id, s.synopsis ?? ''])),
+    );
+  }, [activeDocument]);
+
+  useEffect(() => {
+    const onStudioAction = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail === 'new-document' && !activeProject?.readOnly) {
+        setNewDocOpen(true);
+      }
+    };
+    window.addEventListener('ucs:studio-action', onStudioAction);
+    return () => window.removeEventListener('ucs:studio-action', onStudioAction);
+  }, [activeProject?.readOnly]);
+
   const tabLabel = (tabId: string): string => {
     if (tabId === 'overview') return 'Project Overview';
-    if (tabId === 'search') return 'Search (FTS5)';
+    if (tabId === 'search') return 'Search';
     if (tabId === 'assets') return 'Assets';
     if (tabId === 'research') return 'Research & Citations';
     if (tabId === 'review') return 'Review & Gates';
@@ -515,6 +577,30 @@ export function WorkspaceView(): React.ReactElement | null {
           {activeProject.readOnly ? <Badge tone="warning">Read-only</Badge> : null}
         </div>
 
+        <nav
+          className="studio-persona-bar"
+          aria-label="Studio Personas"
+          data-testid="studio-persona-bar"
+        >
+          {STUDIO_PERSONAS.map((p) => {
+            const Icon = p.icon;
+            const active = p.matches(activeTabId);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`studio-persona ${active ? 'studio-persona--active' : ''}`}
+                aria-pressed={active}
+                onClick={() => void openTab(p.tab)}
+                data-testid={`persona-${p.id}-btn`}
+              >
+                <Icon size={15} strokeWidth={1.85} aria-hidden="true" />
+                <span>{p.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
         <div className="studio-topbar__right">
           <Button
             size="sm"
@@ -593,7 +679,8 @@ export function WorkspaceView(): React.ReactElement | null {
               </div>
 
               <nav className="workspace-panel__content" aria-label="Project Navigation">
-                <div className="studio-stack" style={{ gap: '4px' }}>
+                <div className="studio-stack" style={{ gap: '3px' }}>
+                  <div className="nav-section-label">Studio</div>
                   <button
                     type="button"
                     className={`nav-item ${activeTabId === 'overview' ? 'nav-item--active' : ''}`}
@@ -602,28 +689,6 @@ export function WorkspaceView(): React.ReactElement | null {
                     <span className="nav-item__label">
                       <LayoutGrid size={15} strokeWidth={1.75} aria-hidden="true" />
                       <span>Project Overview</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`nav-item ${activeTabId === 'search' ? 'nav-item--active' : ''}`}
-                    onClick={() => void openTab('search')}
-                    data-testid="nav-search-btn"
-                  >
-                    <span className="nav-item__label">
-                      <Search size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Search (FTS5)</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`nav-item ${activeTabId === 'assets' ? 'nav-item--active' : ''}`}
-                    onClick={() => void openTab('assets')}
-                    data-testid="nav-assets-btn"
-                  >
-                    <span className="nav-item__label">
-                      <Image size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Assets</span>
                     </span>
                   </button>
                   <button
@@ -639,35 +704,13 @@ export function WorkspaceView(): React.ReactElement | null {
                   </button>
                   <button
                     type="button"
-                    className={`nav-item ${activeTabId === 'review' ? 'nav-item--active' : ''}`}
-                    onClick={() => void openTab('review')}
-                    data-testid="nav-review-btn"
-                  >
-                    <span className="nav-item__label">
-                      <MessageSquareCheck size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Review &amp; Gates</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`nav-item ${activeTabId === 'import' ? 'nav-item--active' : ''}`}
-                    onClick={() => void openTab('import')}
-                    data-testid="nav-import-btn"
-                  >
-                    <span className="nav-item__label">
-                      <FileInput size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Import (MD / DOCX)</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
                     className={`nav-item ${activeTabId === 'composition' ? 'nav-item--active' : ''}`}
                     onClick={() => void openTab('composition')}
                     data-testid="nav-composition-btn"
                   >
                     <span className="nav-item__label">
                       <Layers size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Composition Studio</span>
+                      <span>Page Layout</span>
                     </span>
                   </button>
                   <button
@@ -694,13 +737,52 @@ export function WorkspaceView(): React.ReactElement | null {
                   </button>
                   <button
                     type="button"
-                    className={`nav-item ${activeTabId === 'extensions' ? 'nav-item--active' : ''}`}
-                    onClick={() => void openTab('extensions')}
-                    data-testid="nav-extensions-btn"
+                    className={`nav-item ${activeTabId === 'review' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('review')}
+                    data-testid="nav-review-btn"
                   >
                     <span className="nav-item__label">
-                      <Puzzle size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Extensions</span>
+                      <MessageSquareCheck size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Review &amp; Gates</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'search' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('search')}
+                    data-testid="nav-search-btn"
+                  >
+                    <span className="nav-item__label">
+                      <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Search</span>
+                    </span>
+                  </button>
+                </div>
+
+                <div className="nav-divider" />
+
+                <div className="studio-stack" style={{ gap: '3px' }}>
+                  <div className="nav-section-label">Library &amp; Tools</div>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'assets' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('assets')}
+                    data-testid="nav-assets-btn"
+                  >
+                    <span className="nav-item__label">
+                      <Image size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Assets</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'import' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('import')}
+                    data-testid="nav-import-btn"
+                  >
+                    <span className="nav-item__label">
+                      <FileInput size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Import (MD / DOCX)</span>
                     </span>
                   </button>
                   <button
@@ -716,6 +798,17 @@ export function WorkspaceView(): React.ReactElement | null {
                   </button>
                   <button
                     type="button"
+                    className={`nav-item ${activeTabId === 'extensions' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('extensions')}
+                    data-testid="nav-extensions-btn"
+                  >
+                    <span className="nav-item__label">
+                      <Puzzle size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Extensions</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     className={`nav-item ${activeTabId === 'package' ? 'nav-item--active' : ''}`}
                     onClick={() => void openTab('package')}
                     data-testid="nav-package-settings-btn"
@@ -726,6 +819,8 @@ export function WorkspaceView(): React.ReactElement | null {
                     </span>
                   </button>
                 </div>
+
+                <div className="nav-divider" />
 
                 <div className="studio-stack" style={{ gap: '4px', marginTop: '8px' }}>
                   <div
@@ -839,8 +934,26 @@ export function WorkspaceView(): React.ReactElement | null {
             })}
           </div>
 
-          <div className="workspace-surface">
-            <div className="workspace-surface__paper">
+          <div
+            className={`workspace-surface ${
+              activeTabId === 'composition' ||
+              activeTabId === 'publish' ||
+              activeTabId === 'preview3d' ||
+              (activeTabId.startsWith('doc:') && (docViewMode === 'corkboard' || splitOpen))
+                ? 'workspace-surface--full'
+                : ''
+            }`}
+          >
+            <div
+              className={`workspace-surface__paper ${
+                activeTabId === 'composition' ||
+                activeTabId === 'publish' ||
+                activeTabId === 'preview3d' ||
+                (activeTabId.startsWith('doc:') && (docViewMode === 'corkboard' || splitOpen))
+                  ? 'workspace-surface__paper--full'
+                  : ''
+              }`}
+            >
               {activeProject.integrity.warnings.length > 0 ? (
                 <Banner tone="warning">{activeProject.integrity.warnings.join(' ')}</Banner>
               ) : null}
@@ -850,9 +963,9 @@ export function WorkspaceView(): React.ReactElement | null {
                   <div>
                     <div className="studio-row" style={{ marginBottom: '8px' }}>
                       <Badge tone="info">{activeProject.manifest.projectType}</Badge>
-                      <Badge tone="neutral">Format v{activeProject.manifest.formatVersion}</Badge>
                       <Badge tone="neutral">
-                        DB Schema v{activeProject.manifest.database.schemaVersion}
+                        {activeProject.documents.length}{' '}
+                        {activeProject.documents.length === 1 ? 'document' : 'documents'}
                       </Badge>
                     </div>
                     <h1 className="studio-hero__title">{activeProject.manifest.title}</h1>
@@ -947,6 +1060,13 @@ export function WorkspaceView(): React.ReactElement | null {
                 <AssetsStudioView
                   projectId={activeProject.manifest.projectId}
                   readOnly={activeProject.readOnly}
+                  coverAssetId={activeProject.manifest.coverAssetId ?? null}
+                  onSetCoverAsset={async (assetId) => {
+                    await updateProjectMetadata({
+                      projectId: activeProject.manifest.projectId,
+                      coverAssetId: assetId,
+                    });
+                  }}
                 />
               ) : activeTabId === 'research' ? (
                 <ResearchStudioView
@@ -1006,8 +1126,7 @@ export function WorkspaceView(): React.ReactElement | null {
                   <div>
                     <h1 className="studio-hero__title">Package & Project Settings</h1>
                     <p className="studio-hero__lead">
-                      Manifest compatibility metadata, editable project identity, and local SQLite
-                      package integrity verification.
+                      Editable project identity, package metadata, and local integrity verification.
                     </p>
                   </div>
 
@@ -1115,7 +1234,7 @@ export function WorkspaceView(): React.ReactElement | null {
                         <dd className="studio-mono">{activeProject.packagePath}</dd>
                       </div>
                       <div className="kv-row">
-                        <dt>Compatibility Versions (§37.3)</dt>
+                        <dt>Compatibility Versions</dt>
                         <dd className="studio-mono">
                           format={activeProject.manifest.formatVersion} · minReader=
                           {activeProject.manifest.minimumReaderVersion} · createdBy=
@@ -1133,7 +1252,7 @@ export function WorkspaceView(): React.ReactElement | null {
                         className="studio-card__title"
                         style={{ margin: 0 }}
                       >
-                        Backups & Portable Archive (UCS-PROJ-004 / 005)
+                        Backups & Portable Archive
                       </h2>
                     </div>
                     <div className="studio-row">
@@ -1141,7 +1260,7 @@ export function WorkspaceView(): React.ReactElement | null {
                         onClick={() => void handleCreateLocalBackup()}
                         data-testid="create-backup-btn"
                       >
-                        Create SQLite Backup
+                        Create Local Backup
                       </Button>
                       <Button
                         variant="primary"
@@ -1162,7 +1281,6 @@ export function WorkspaceView(): React.ReactElement | null {
                     <div>
                       <div className="studio-row" style={{ marginBottom: '8px' }}>
                         <Badge tone="info">{activeDocument.documentType}</Badge>
-                        <Badge tone="neutral">Schema v{activeDocument.schemaVersion}</Badge>
                         {docContent ? (
                           <>
                             <Badge tone="neutral">{docContent.stats.wordCount} words</Badge>
@@ -1251,14 +1369,21 @@ export function WorkspaceView(): React.ReactElement | null {
                         Goal:
                         <input
                           aria-label="Document word count goal"
+                          data-testid="doc-word-goal-input"
                           type="number"
                           min={50}
-                          max={200000}
+                          max={500000}
                           step={50}
                           className="ucs-input"
                           style={{ width: '78px', padding: '2px 6px' }}
                           value={wordGoal}
+                          disabled={activeProject.readOnly}
                           onChange={(e) => setWordGoal(Math.max(0, Number(e.target.value) || 0))}
+                          onBlur={() => {
+                            if (!activeProject.readOnly && activeDocument) {
+                              void updateDocumentGoal(activeDocument.id, wordGoal);
+                            }
+                          }}
                         />
                       </label>
                     </div>
@@ -1271,7 +1396,17 @@ export function WorkspaceView(): React.ReactElement | null {
                       style={{ gap: '12px' }}
                     >
                       <div className="studio-row studio-row--between">
-                        <strong>Section Corkboard ({activeDocument.sections.length} cards)</strong>
+                        <div>
+                          <strong>
+                            Section Corkboard ({activeDocument.sections.length} cards)
+                          </strong>
+                          <span
+                            className="ucs-field__hint"
+                            style={{ marginLeft: '10px', fontSize: '0.78rem' }}
+                          >
+                            Drag cards to reorder · Edit synopses inline
+                          </span>
+                        </div>
                         <Button
                           size="sm"
                           variant="primary"
@@ -1289,21 +1424,80 @@ export function WorkspaceView(): React.ReactElement | null {
                         <div
                           style={{
                             display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                            gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
                             gap: '12px',
                           }}
                         >
                           {activeDocument.sections.map((sec, idx) => (
                             <div
                               key={sec.id}
-                              className="studio-card studio-stack"
+                              data-testid={`corkboard-card-${idx}`}
+                              className={`studio-card studio-stack corkboard-card ${
+                                dragOverSectionId === sec.id ? 'corkboard-card--drag-over' : ''
+                              }`}
                               style={{ gap: '8px', padding: '12px' }}
+                              draggable={!activeProject.readOnly}
+                              onDragStart={(e) => {
+                                setDraggedSectionId(sec.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', sec.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!activeProject.readOnly && draggedSectionId) {
+                                  e.preventDefault();
+                                  setDragOverSectionId(sec.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverSectionId === sec.id) {
+                                  setDragOverSectionId(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const sourceId =
+                                  draggedSectionId ?? e.dataTransfer.getData('text/plain');
+                                setDraggedSectionId(null);
+                                setDragOverSectionId(null);
+                                if (sourceId && sourceId !== sec.id && !activeProject.readOnly) {
+                                  void updateSection(activeDocument.id, sourceId, {
+                                    targetPosition: idx,
+                                  });
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDraggedSectionId(null);
+                                setDragOverSectionId(null);
+                              }}
                             >
                               <div className="studio-row studio-row--between">
                                 <Badge tone="info">#{idx + 1}</Badge>
                                 <Badge tone="neutral">{sec.kind}</Badge>
                               </div>
                               <strong>{sec.title}</strong>
+                              <textarea
+                                aria-label={`Synopsis for ${sec.title}`}
+                                data-testid={`corkboard-synopsis-${idx}`}
+                                className="ucs-textarea"
+                                rows={3}
+                                placeholder="Write a scene or chapter synopsis…"
+                                value={synopsisDrafts[sec.id] ?? sec.synopsis ?? ''}
+                                disabled={activeProject.readOnly}
+                                onChange={(e) =>
+                                  setSynopsisDrafts((prev) => ({
+                                    ...prev,
+                                    [sec.id]: e.target.value,
+                                  }))
+                                }
+                                onBlur={() => {
+                                  const draft = synopsisDrafts[sec.id] ?? '';
+                                  if (!activeProject.readOnly && draft !== (sec.synopsis ?? '')) {
+                                    void updateSection(activeDocument.id, sec.id, {
+                                      synopsis: draft,
+                                    });
+                                  }
+                                }}
+                              />
                               {!activeProject.readOnly ? (
                                 <div className="studio-row" style={{ gap: '6px' }}>
                                   <Button
@@ -1913,7 +2107,7 @@ export function WorkspaceView(): React.ReactElement | null {
           )}
         </div>
         <div className="studio-statusbar__group">
-          <span>Local Offline · SQLite WAL</span>
+          <span>Local Offline · Private</span>
           <button
             type="button"
             className="ucs-btn ucs-btn--ghost ucs-btn--sm"

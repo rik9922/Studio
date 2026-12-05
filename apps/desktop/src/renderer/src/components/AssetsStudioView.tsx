@@ -6,6 +6,8 @@ import { invokeCommand } from '../ipc-client.js';
 interface AssetsStudioViewProps {
   projectId: string;
   readOnly: boolean;
+  coverAssetId?: string | null;
+  onSetCoverAsset?: (assetId: string | null) => Promise<void>;
 }
 
 function formatBytes(bytes: number): string {
@@ -17,10 +19,13 @@ function formatBytes(bytes: number): string {
 export function AssetsStudioView({
   projectId,
   readOnly,
+  coverAssetId = null,
+  onSetCoverAsset,
 }: AssetsStudioViewProps): React.ReactElement {
   const [assets, setAssets] = useState<AssetRecord[]>([]);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [manualPath, setManualPath] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   const [auditReport, setAuditReport] = useState<AssetAuditReport | null>(null);
   const [statusMsg, setStatusMsg] = useState<{
     tone: 'info' | 'success' | 'danger';
@@ -68,7 +73,7 @@ export function AssetsStudioView({
       setManualPath('');
       setStatusMsg({
         tone: 'success',
-        text: `Imported "${imported.originalName}" (SHA-256: ${imported.sha256.slice(0, 12)}…) into immutable assets store.`,
+        text: `Imported "${imported.originalName}" into Project Assets.`,
       });
       await loadAssets();
     } catch (err) {
@@ -132,8 +137,8 @@ export function AssetsStudioView({
         <div>
           <h1 className="studio-hero__title">Project Assets</h1>
           <p className="studio-hero__lead">
-            Content-addressed SHA-256 asset store. Originals are never modified and missing
-            references are detected automatically.
+            Project media library. Originals are preserved safely and missing references are
+            detected automatically.
           </p>
         </div>
         <div className="studio-row">
@@ -154,30 +159,61 @@ export function AssetsStudioView({
       </div>
 
       {!readOnly ? (
-        <form
-          onSubmit={(e) => {
+        <div
+          className={`ucs-dropzone ${dragOver ? 'ucs-dropzone--active' : ''}`}
+          onDragOver={(e) => {
             e.preventDefault();
-            void handleImportByPath(manualPath);
+            setDragOver(true);
           }}
-          className="studio-row"
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const files = Array.from(e.dataTransfer.files ?? []);
+            const first = files[0];
+            if (!first) return;
+            const resolved =
+              window.studioApi?.getPathForFile?.(first) ??
+              ((first as File & { path?: string }).path || null);
+            if (resolved) {
+              void handleImportByPath(resolved);
+            } else {
+              setStatusMsg({
+                tone: 'danger',
+                text: 'Could not read dropped file path. Use Import File… to browse.',
+              });
+            }
+          }}
         >
-          <input
-            className="ucs-input"
-            style={{ flex: 1 }}
-            placeholder="Or enter local file path to import (PNG, JPEG, SVG, WebP, etc.)…"
-            value={manualPath}
-            onChange={(e) => setManualPath(e.target.value)}
-            data-testid="asset-import-path-input"
-            aria-label="Asset file path"
-          />
-          <Button
-            type="submit"
-            disabled={busy || !manualPath.trim()}
-            data-testid="asset-import-path-submit"
+          <span className="ucs-dropzone__label">
+            Drop an image or media file here, or click Import File…
+          </span>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleImportByPath(manualPath);
+            }}
+            className="studio-row"
+            style={{ width: '100%' }}
           >
-            Import Path
-          </Button>
-        </form>
+            <input
+              className="ucs-input"
+              style={{ flex: 1 }}
+              placeholder="Or enter local file path to import (PNG, JPEG, SVG, WebP, etc.)…"
+              value={manualPath}
+              onChange={(e) => setManualPath(e.target.value)}
+              data-testid="asset-import-path-input"
+              aria-label="Asset file path"
+            />
+            <Button
+              type="submit"
+              disabled={busy || !manualPath.trim()}
+              data-testid="asset-import-path-submit"
+            >
+              Import Path
+            </Button>
+          </form>
+        </div>
       ) : null}
 
       {statusMsg ? <Banner tone={statusMsg.tone}>{statusMsg.text}</Banner> : null}
@@ -185,7 +221,7 @@ export function AssetsStudioView({
       {auditReport ? (
         <Banner tone={auditReport.ok ? 'success' : 'danger'}>
           {auditReport.ok
-            ? `Audit passed at ${new Date(auditReport.checkedAt).toLocaleTimeString()}: ${auditReport.totalAssets} assets verified by SHA-256, ${auditReport.totalReferences} document references intact.`
+            ? `Audit passed at ${new Date(auditReport.checkedAt).toLocaleTimeString()}: ${auditReport.totalAssets} assets verified, ${auditReport.totalReferences} document references intact.`
             : `Audit detected ${auditReport.issues.length} issue(s): ${auditReport.issues.map((i) => i.message).join(' | ')}`}
         </Banner>
       ) : null}
@@ -218,21 +254,37 @@ export function AssetsStudioView({
                   <Badge tone={asset.referenceCount > 0 ? 'success' : 'neutral'}>
                     {asset.referenceCount} {asset.referenceCount === 1 ? 'ref' : 'refs'}
                   </Badge>
+                  {coverAssetId === asset.id ? <Badge tone="info">Book Cover</Badge> : null}
                 </div>
                 <span className="recent-item__path" title={asset.sha256}>
-                  sha256: {asset.sha256.slice(0, 16)}…
+                  {asset.mimeType}
                 </span>
                 {!readOnly ? (
-                  <div className="studio-row" style={{ marginTop: '4px' }}>
+                  <div className="studio-row" style={{ marginTop: '4px', gap: '6px' }}>
+                    {asset.mimeType.startsWith('image/') && onSetCoverAsset ? (
+                      <Button
+                        size="sm"
+                        variant={coverAssetId === asset.id ? 'primary' : 'default'}
+                        disabled={busy}
+                        data-testid={`asset-set-cover-${asset.id}`}
+                        onClick={() =>
+                          void onSetCoverAsset(coverAssetId === asset.id ? null : asset.id)
+                        }
+                      >
+                        {coverAssetId === asset.id ? 'Cover ✓' : 'Set as Cover'}
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy || asset.referenceCount > 0}
+                      disabled={busy || asset.referenceCount > 0 || coverAssetId === asset.id}
                       onClick={() => void handleDelete(asset)}
                       title={
-                        asset.referenceCount > 0
-                          ? 'Asset is currently referenced by a document'
-                          : 'Delete unused asset'
+                        coverAssetId === asset.id
+                          ? 'Asset is currently assigned as Book Cover'
+                          : asset.referenceCount > 0
+                            ? 'Asset is currently referenced by a document'
+                            : 'Delete unused asset'
                       }
                     >
                       Remove

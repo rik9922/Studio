@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   APP_VERSION,
   IPC_CHANNEL_COMMAND,
@@ -39,6 +39,16 @@ const studioApi: StudioBridgeApi = {
       platform: process.platform,
       appVersion: APP_VERSION,
     };
+  },
+
+  getPathForFile(file: unknown): string | null {
+    try {
+      if (!file || typeof file !== 'object') return null;
+      const p = webUtils.getPathForFile(file as File);
+      return p || null;
+    } catch {
+      return null;
+    }
   },
 };
 

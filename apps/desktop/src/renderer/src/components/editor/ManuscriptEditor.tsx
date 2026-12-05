@@ -1,4 +1,30 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bold,
+  BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
+  Code,
+  FileCode,
+  Heading1,
+  Heading2,
+  Heading3,
+  ImagePlus,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Minus,
+  Pilcrow,
+  Quote,
+  Redo2,
+  Search,
+  Strikethrough,
+  Table,
+  Underline,
+  Undo2,
+  X,
+} from 'lucide-react';
 import {
   baseKeymap,
   chainCommands,
@@ -8,9 +34,18 @@ import {
   wrapIn,
 } from 'prosemirror-commands';
 import { history, redo, undo } from 'prosemirror-history';
+import {
+  ellipsis,
+  emDash,
+  InputRule,
+  inputRules,
+  smartQuotes,
+  textblockTypeInputRule,
+  wrappingInputRule,
+} from 'prosemirror-inputrules';
 import { keymap } from 'prosemirror-keymap';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
-import { EditorState, TextSelection } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import {
   addColumnAfter,
   addRowAfter,
@@ -20,12 +55,135 @@ import {
   goToNextCell,
   tableEditing,
 } from 'prosemirror-tables';
-import { EditorView } from 'prosemirror-view';
+import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import type { AssetRecord, ManuscriptDocument } from '@ucs/contracts';
 import { Banner, Button, Dialog } from '@ucs/design-system';
 import { sanitizeLinkHref } from '@ucs/domain';
 import { invokeCommand } from '../../ipc-client.js';
 import { manuscriptSchema, manuscriptToPmDoc, pmDocToManuscript } from './manuscript-schema.js';
+
+interface FindPluginState {
+  query: string;
+  caseSensitive: boolean;
+  activeIndex: number;
+  matches: Array<{ from: number; to: number }>;
+  decorations: DecorationSet;
+}
+
+const findPluginKey = new PluginKey<FindPluginState>('ucs-find-replace');
+
+function computeFindMatches(
+  doc: EditorState['doc'],
+  query: string,
+  caseSensitive: boolean,
+): Array<{ from: number; to: number }> {
+  const needle = query;
+  if (!needle) return [];
+  const compareNeedle = caseSensitive ? needle : needle.toLowerCase();
+  const matches: Array<{ from: number; to: number }> = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    const haystack = caseSensitive ? node.text : node.text.toLowerCase();
+    let idx = haystack.indexOf(compareNeedle);
+    while (idx !== -1) {
+      matches.push({ from: pos + idx, to: pos + idx + needle.length });
+      idx = haystack.indexOf(compareNeedle, idx + Math.max(1, needle.length));
+    }
+  });
+  return matches;
+}
+
+function buildFindDecorations(
+  doc: EditorState['doc'],
+  matches: Array<{ from: number; to: number }>,
+  activeIndex: number,
+): DecorationSet {
+  if (matches.length === 0) return DecorationSet.empty;
+  const decos = matches.map((m, i) =>
+    Decoration.inline(m.from, m.to, {
+      class: i === activeIndex ? 'ucs-find-match ucs-find-match--active' : 'ucs-find-match',
+    }),
+  );
+  return DecorationSet.create(doc, decos);
+}
+
+function createFindPlugin(): Plugin<FindPluginState> {
+  return new Plugin<FindPluginState>({
+    key: findPluginKey,
+    state: {
+      init(): FindPluginState {
+        return {
+          query: '',
+          caseSensitive: false,
+          activeIndex: -1,
+          matches: [],
+          decorations: DecorationSet.empty,
+        };
+      },
+      apply(tr, prev, _oldState, newState): FindPluginState {
+        const meta = tr.getMeta(findPluginKey) as
+          Partial<Pick<FindPluginState, 'query' | 'caseSensitive' | 'activeIndex'>> | undefined;
+        if (!meta && !tr.docChanged) {
+          return prev;
+        }
+        const query = meta?.query !== undefined ? meta.query : prev.query;
+        const caseSensitive =
+          meta?.caseSensitive !== undefined ? meta.caseSensitive : prev.caseSensitive;
+        const matches = computeFindMatches(newState.doc, query, caseSensitive);
+        let activeIndex = meta?.activeIndex !== undefined ? meta.activeIndex : prev.activeIndex;
+        if (matches.length === 0) {
+          activeIndex = -1;
+        } else if (activeIndex < 0 || activeIndex >= matches.length) {
+          activeIndex = 0;
+        }
+        return {
+          query,
+          caseSensitive,
+          activeIndex,
+          matches,
+          decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+        };
+      },
+    },
+    props: {
+      decorations(state) {
+        return findPluginKey.getState(state)?.decorations ?? DecorationSet.empty;
+      },
+    },
+  });
+}
+
+function buildManuscriptInputRules() {
+  const rules: InputRule[] = [
+    ...smartQuotes,
+    emDash,
+    ellipsis,
+    textblockTypeInputRule(/^(#{1,6})\s$/, manuscriptSchema.nodes['heading']!, (match) => ({
+      level: match[1]!.length,
+    })),
+    wrappingInputRule(/^\s*>\s$/, manuscriptSchema.nodes['blockquote']!),
+    wrappingInputRule(/^\s*([-+*])\s$/, manuscriptSchema.nodes['bullet_list']!),
+    wrappingInputRule(
+      /^(\d+)\.\s$/,
+      manuscriptSchema.nodes['ordered_list']!,
+      (match) => ({ order: Number(match[1]) }),
+      (match, node) => node.childCount + (node.attrs['order'] as number) === Number(match[1]),
+    ),
+    textblockTypeInputRule(/^```$/, manuscriptSchema.nodes['code_block']!),
+    new InputRule(/^(?:---|___|\*\*\*)\s$/, (state, _match, start, end) => {
+      const hr = manuscriptSchema.nodes['horizontal_rule']!.create();
+      const para = manuscriptSchema.nodes['paragraph']!.create();
+      const $start = state.doc.resolve(start);
+      if ($start.parent.type.name !== 'paragraph') return null;
+      const from = $start.before($start.depth);
+      const to = Math.min(state.doc.content.size, end + 1);
+      const tr = state.tr.replaceWith(from, to, [hr, para]);
+      tr.setSelection(TextSelection.near(tr.doc.resolve(from + 2)));
+      return tr;
+    }),
+  ];
+  return inputRules({ rules });
+}
 
 interface ManuscriptEditorProps {
   projectId: string;
@@ -73,7 +231,9 @@ export function ManuscriptEditor({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceText, setReplaceText] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
   const [findStatus, setFindStatus] = useState('');
+  const findInputRef = useRef<HTMLInputElement | null>(null);
 
   const syncToolbarState = (state: EditorState) => {
     const { from, $from, to, empty } = state.selection;
@@ -146,6 +306,8 @@ export function ManuscriptEditor({
         plugins: [
           history(),
           tableEditing(),
+          buildManuscriptInputRules(),
+          createFindPlugin(),
           keymap({
             'Mod-z': undo,
             'Mod-y': redo,
@@ -154,6 +316,11 @@ export function ManuscriptEditor({
             'Mod-i': toggleMark(manuscriptSchema.marks['em']!),
             'Mod-u': toggleMark(manuscriptSchema.marks['underline']!),
             'Mod-`': toggleMark(manuscriptSchema.marks['code']!),
+            'Mod-f': () => {
+              setFindOpen(true);
+              setTimeout(() => findInputRef.current?.focus(), 0);
+              return true;
+            },
             'Mod-s': () => {
               if (!readOnly && viewRef.current) {
                 if (saveTimerRef.current) {
@@ -251,13 +418,67 @@ export function ManuscriptEditor({
     onScrollHandled?.();
   }, [scrollToBlockIndex, onScrollHandled]);
 
-  const runCommand = (cmd: (state: EditorState, dispatch?: EditorView['dispatch']) => boolean) => {
+  const runCommand = useCallback(
+    (cmd: (state: EditorState, dispatch?: EditorView['dispatch']) => boolean) => {
+      const view = viewRef.current;
+      if (!view || readOnly) return;
+      cmd(view.state, view.dispatch);
+      view.focus();
+      syncToolbarState(view.state);
+    },
+    [readOnly],
+  );
+
+  // Sync live inline Find & Replace decorations whenever query or case sensitivity changes
+  useEffect(() => {
     const view = viewRef.current;
-    if (!view || readOnly) return;
-    cmd(view.state, view.dispatch);
-    view.focus();
-    syncToolbarState(view.state);
-  };
+    if (!view) return;
+    const effectiveQuery = findOpen ? findQuery : '';
+    const tr = view.state.tr.setMeta(findPluginKey, {
+      query: effectiveQuery,
+      caseSensitive,
+    });
+    view.dispatch(tr);
+    const pluginState = findPluginKey.getState(view.state);
+    if (!effectiveQuery) {
+      setFindStatus('');
+    } else if (!pluginState || pluginState.matches.length === 0) {
+      setFindStatus('0 matches');
+    } else {
+      setFindStatus(`${pluginState.activeIndex + 1} / ${pluginState.matches.length}`);
+    }
+  }, [findOpen, findQuery, caseSensitive]);
+
+  // Listen for native Format/Edit menu bar actions & Cmd/Ctrl+F
+  useEffect(() => {
+    const onEditorAction = (e: Event) => {
+      const action = (e as CustomEvent<string>).detail;
+      if (action === 'find') {
+        setFindOpen(true);
+        setTimeout(() => findInputRef.current?.focus(), 0);
+      } else if (action === 'format-bold') {
+        runCommand(toggleMark(manuscriptSchema.marks['strong']!));
+      } else if (action === 'format-italic') {
+        runCommand(toggleMark(manuscriptSchema.marks['em']!));
+      } else if (action === 'format-code') {
+        runCommand(toggleMark(manuscriptSchema.marks['code']!));
+      } else if (action === 'format-h1') {
+        runCommand(setBlockType(manuscriptSchema.nodes['heading']!, { level: 1 }));
+      } else if (action === 'format-h2') {
+        runCommand(setBlockType(manuscriptSchema.nodes['heading']!, { level: 2 }));
+      } else if (action === 'format-paragraph') {
+        runCommand(setBlockType(manuscriptSchema.nodes['paragraph']!));
+      } else if (action === 'format-bullet') {
+        runCommand(wrapInList(manuscriptSchema.nodes['bullet_list']!));
+      } else if (action === 'format-ordered') {
+        runCommand(wrapInList(manuscriptSchema.nodes['ordered_list']!));
+      } else if (action === 'format-quote') {
+        runCommand(wrapIn(manuscriptSchema.nodes['blockquote']!));
+      }
+    };
+    window.addEventListener('ucs:editor-action', onEditorAction);
+    return () => window.removeEventListener('ucs:editor-action', onEditorAction);
+  }, [runCommand]);
 
   const handleInsertTable = () => {
     const view = viewRef.current;
@@ -343,49 +564,81 @@ export function ManuscriptEditor({
     onDirtyRef.current?.(false);
   };
 
-  const handleFindNext = () => {
+  const navigateFindMatch = (delta: 1 | -1) => {
     const view = viewRef.current;
-    const needle = findQuery.trim().toLowerCase();
-    if (!view || !needle) return;
-    const ranges: Array<{ from: number; to: number }> = [];
-    view.state.doc.descendants((node, pos) => {
-      if (!node.isText || !node.text) return;
-      const lower = node.text.toLowerCase();
-      let idx = lower.indexOf(needle);
-      while (idx !== -1) {
-        ranges.push({ from: pos + idx, to: pos + idx + needle.length });
-        idx = lower.indexOf(needle, idx + needle.length);
-      }
-    });
-    if (ranges.length === 0) {
+    if (!view || !findQuery) return;
+    const matches = computeFindMatches(view.state.doc, findQuery, caseSensitive);
+    if (matches.length === 0) {
       setFindStatus('0 matches');
       return;
     }
-    const afterCursor = ranges.find((r) => r.from >= view.state.selection.to) ?? ranges[0]!;
+    const prevState = findPluginKey.getState(view.state);
+    let nextIdx: number;
+    if (prevState && prevState.activeIndex >= 0 && prevState.activeIndex < matches.length) {
+      nextIdx = (prevState.activeIndex + delta + matches.length) % matches.length;
+    } else if (delta === 1) {
+      const foundIdx = matches.findIndex((m) => m.from >= view.state.selection.to);
+      nextIdx = foundIdx >= 0 ? foundIdx : 0;
+    } else {
+      nextIdx = matches.length - 1;
+    }
+    const target = matches[nextIdx]!;
     view.dispatch(
       view.state.tr
-        .setSelection(TextSelection.create(view.state.doc, afterCursor.from, afterCursor.to))
+        .setSelection(TextSelection.create(view.state.doc, target.from, target.to))
+        .setMeta(findPluginKey, { query: findQuery, caseSensitive, activeIndex: nextIdx })
         .scrollIntoView(),
     );
     view.focus();
-    setFindStatus(`${ranges.length} match${ranges.length === 1 ? '' : 'es'}`);
+    setFindStatus(`${nextIdx + 1} / ${matches.length}`);
+  };
+
+  const handleFindNext = () => navigateFindMatch(1);
+  const handleFindPrev = () => navigateFindMatch(-1);
+
+  const handleReplaceCurrent = async () => {
+    const view = viewRef.current;
+    if (!view || readOnly || !findQuery) return;
+    const matches = computeFindMatches(view.state.doc, findQuery, caseSensitive);
+    if (matches.length === 0) {
+      setFindStatus('0 matches');
+      return;
+    }
+    const pluginState = findPluginKey.getState(view.state);
+    const activeIdx =
+      pluginState && pluginState.activeIndex >= 0 && pluginState.activeIndex < matches.length
+        ? pluginState.activeIndex
+        : 0;
+    const current = matches[activeIdx]!;
+    const tr = view.state.tr;
+    if (replaceText) {
+      tr.replaceWith(current.from, current.to, manuscriptSchema.text(replaceText));
+    } else {
+      tr.delete(current.from, current.to);
+    }
+    tr.setMeta(findPluginKey, { query: findQuery, caseSensitive, activeIndex: activeIdx });
+    view.dispatch(tr);
+    view.focus();
+    const remaining = computeFindMatches(view.state.doc, findQuery, caseSensitive);
+    setFindStatus(
+      remaining.length === 0
+        ? 'Replaced (0 remaining)'
+        : `${Math.min(activeIdx + 1, remaining.length)} / ${remaining.length}`,
+    );
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const canonical = pmDocToManuscript(view.state.doc);
+    await onSaveRef.current(projectId, documentId, canonical, false);
+    onDirtyRef.current?.(false);
   };
 
   const handleReplaceAll = async () => {
     const view = viewRef.current;
     const needle = findQuery;
-    if (!view || readOnly || !needle.trim()) return;
-    const lowerNeedle = needle.toLowerCase();
-    const matches: Array<{ from: number; to: number }> = [];
-    view.state.doc.descendants((node, pos) => {
-      if (!node.isText || !node.text) return;
-      const lower = node.text.toLowerCase();
-      let idx = lower.indexOf(lowerNeedle);
-      while (idx !== -1) {
-        matches.push({ from: pos + idx, to: pos + idx + needle.length });
-        idx = lower.indexOf(lowerNeedle, idx + needle.length);
-      }
-    });
+    if (!view || readOnly || !needle) return;
+    const matches = computeFindMatches(view.state.doc, needle, caseSensitive);
     if (matches.length === 0) {
       setFindStatus('0 matches replaced');
       return;
@@ -399,6 +652,7 @@ export function ManuscriptEditor({
         tr.delete(m.from, m.to);
       }
     }
+    tr.setMeta(findPluginKey, { query: needle, caseSensitive, activeIndex: -1 });
     view.dispatch(tr);
     view.focus();
     if (saveTimerRef.current) {
@@ -426,8 +680,9 @@ export function ManuscriptEditor({
               variant="ghost"
               onClick={() => runCommand(setBlockType(manuscriptSchema.nodes['paragraph']!))}
               title="Paragraph"
+              aria-label="Paragraph"
             >
-              P
+              <Pilcrow size={14} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
@@ -435,9 +690,10 @@ export function ManuscriptEditor({
               onClick={() =>
                 runCommand(setBlockType(manuscriptSchema.nodes['heading']!, { level: 1 }))
               }
-              title="Heading 1"
+              title="Heading 1 (# )"
+              aria-label="Heading 1"
             >
-              H1
+              <Heading1 size={15} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
@@ -445,9 +701,10 @@ export function ManuscriptEditor({
               onClick={() =>
                 runCommand(setBlockType(manuscriptSchema.nodes['heading']!, { level: 2 }))
               }
-              title="Heading 2"
+              title="Heading 2 (## )"
+              aria-label="Heading 2"
             >
-              H2
+              <Heading2 size={15} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
@@ -455,9 +712,10 @@ export function ManuscriptEditor({
               onClick={() =>
                 runCommand(setBlockType(manuscriptSchema.nodes['heading']!, { level: 3 }))
               }
-              title="Heading 3"
+              title="Heading 3 (### )"
+              aria-label="Heading 3"
             >
-              H3
+              <Heading3 size={15} strokeWidth={1.9} aria-hidden="true" />
             </Button>
           </div>
 
@@ -467,42 +725,47 @@ export function ManuscriptEditor({
               variant={activeMarks['strong'] ? 'primary' : 'ghost'}
               onClick={() => runCommand(toggleMark(manuscriptSchema.marks['strong']!))}
               title="Bold (Cmd/Ctrl+B)"
+              aria-label="Bold"
               data-testid="toolbar-bold-btn"
             >
-              <strong>B</strong>
+              <Bold size={14} strokeWidth={2.2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant={activeMarks['em'] ? 'primary' : 'ghost'}
               onClick={() => runCommand(toggleMark(manuscriptSchema.marks['em']!))}
               title="Italic (Cmd/Ctrl+I)"
+              aria-label="Italic"
               data-testid="toolbar-italic-btn"
             >
-              <em>I</em>
+              <Italic size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant={activeMarks['underline'] ? 'primary' : 'ghost'}
               onClick={() => runCommand(toggleMark(manuscriptSchema.marks['underline']!))}
               title="Underline (Cmd/Ctrl+U)"
+              aria-label="Underline"
             >
-              <u>U</u>
+              <Underline size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant={activeMarks['strike'] ? 'primary' : 'ghost'}
               onClick={() => runCommand(toggleMark(manuscriptSchema.marks['strike']!))}
               title="Strikethrough"
+              aria-label="Strikethrough"
             >
-              <s>S</s>
+              <Strikethrough size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant={activeMarks['code'] ? 'primary' : 'ghost'}
               onClick={() => runCommand(toggleMark(manuscriptSchema.marks['code']!))}
               title="Inline Code"
+              aria-label="Inline Code"
             >
-              {'</>'}
+              <Code size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
@@ -512,9 +775,10 @@ export function ManuscriptEditor({
                 setLinkError(null);
                 setLinkDialogOpen(true);
               }}
-              title="Link"
+              title="Insert Link"
+              aria-label="Insert Link"
             >
-              Link
+              <Link2 size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
           </div>
 
@@ -523,33 +787,37 @@ export function ManuscriptEditor({
               size="sm"
               variant="ghost"
               onClick={() => runCommand(wrapInList(manuscriptSchema.nodes['bullet_list']!))}
-              title="Bullet List"
+              title="Bullet List (- )"
+              aria-label="Bullet List"
             >
-              • List
+              <List size={15} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => runCommand(wrapInList(manuscriptSchema.nodes['ordered_list']!))}
-              title="Numbered List"
+              title="Numbered List (1. )"
+              aria-label="Numbered List"
             >
-              1. List
+              <ListOrdered size={15} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => runCommand(wrapIn(manuscriptSchema.nodes['blockquote']!))}
-              title="Blockquote"
+              title="Blockquote (> )"
+              aria-label="Blockquote"
             >
-              “Quote”
+              <Quote size={14} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => runCommand(setBlockType(manuscriptSchema.nodes['code_block']!))}
               title="Code Block"
+              aria-label="Code Block"
             >
-              Code Block
+              <FileCode size={14} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
@@ -564,9 +832,10 @@ export function ManuscriptEditor({
                 );
                 view.focus();
               }}
-              title="Horizontal Rule"
+              title="Scene Break / Horizontal Rule (---)"
+              aria-label="Horizontal Rule"
             >
-              ―
+              <Minus size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
           </div>
 
@@ -576,18 +845,20 @@ export function ManuscriptEditor({
               variant="ghost"
               onClick={handleInsertTable}
               title="Insert Table"
+              aria-label="Insert Table"
               data-testid="toolbar-insert-table-btn"
             >
-              + Table
+              <Table size={14} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => void openImagePicker()}
               title="Insert Image from Project Assets"
+              aria-label="Insert Image"
               data-testid="toolbar-insert-image-btn"
             >
-              + Image
+              <ImagePlus size={14} strokeWidth={1.9} aria-hidden="true" />
             </Button>
             {inTable ? (
               <>
@@ -614,36 +885,48 @@ export function ManuscriptEditor({
             <Button
               size="sm"
               variant={findOpen ? 'primary' : 'ghost'}
-              onClick={() => setFindOpen((prev) => !prev)}
+              onClick={() => {
+                setFindOpen((prev) => {
+                  const next = !prev;
+                  if (next) setTimeout(() => findInputRef.current?.focus(), 0);
+                  return next;
+                });
+              }}
+              title="Find & Replace (Cmd/Ctrl+F)"
+              aria-label="Find and Replace"
               data-testid="toolbar-find-btn"
             >
-              Find / Replace
+              <Search size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => runCommand(undo)}
               title="Undo (Cmd/Ctrl+Z)"
+              aria-label="Undo"
               data-testid="toolbar-undo-btn"
             >
-              Undo
+              <Undo2 size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => runCommand(redo)}
               title="Redo (Cmd/Ctrl+Shift+Z)"
+              aria-label="Redo"
               data-testid="toolbar-redo-btn"
             >
-              Redo
+              <Redo2 size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             <Button
               size="sm"
               variant="primary"
               onClick={() => void handleManualCheckpoint()}
+              title="Save Revision Snapshot"
               data-testid="toolbar-save-revision-btn"
             >
-              Save Revision
+              <BookmarkCheck size={14} strokeWidth={2} aria-hidden="true" />
+              <span>Save Revision</span>
             </Button>
           </div>
         </div>
@@ -657,42 +940,99 @@ export function ManuscriptEditor({
         >
           <div className="studio-toolbar__group">
             <input
+              ref={findInputRef}
               aria-label="Find text in manuscript"
               data-testid="editor-find-input"
               className="ucs-input"
               placeholder="Find…"
               value={findQuery}
               onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (e.shiftKey) handleFindPrev();
+                  else handleFindNext();
+                } else if (e.key === 'Escape') {
+                  setFindOpen(false);
+                }
+              }}
             />
-            {!readOnly ? (
-              <input
-                aria-label="Replace text in manuscript"
-                data-testid="editor-replace-input"
-                className="ucs-input"
-                placeholder="Replace with…"
-                value={replaceText}
-                onChange={(e) => setReplaceText(e.target.value)}
-              />
-            ) : null}
-            <Button size="sm" onClick={handleFindNext} data-testid="editor-find-next-btn">
-              Find Next
+            <Button
+              size="sm"
+              variant={caseSensitive ? 'primary' : 'ghost'}
+              onClick={() => setCaseSensitive((prev) => !prev)}
+              title="Match Case"
+              aria-pressed={caseSensitive}
+              data-testid="editor-find-case-btn"
+            >
+              Aa
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleFindPrev}
+              title="Previous Match (Shift+Enter)"
+              aria-label="Previous Match"
+              data-testid="editor-find-prev-btn"
+            >
+              <ChevronUp size={14} strokeWidth={2} aria-hidden="true" />
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleFindNext}
+              title="Next Match (Enter)"
+              aria-label="Find Next"
+              data-testid="editor-find-next-btn"
+            >
+              <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
             </Button>
             {!readOnly ? (
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={handleReplaceAll}
-                data-testid="editor-replace-all-btn"
-              >
-                Replace All
-              </Button>
+              <>
+                <input
+                  aria-label="Replace text in manuscript"
+                  data-testid="editor-replace-input"
+                  className="ucs-input"
+                  placeholder="Replace with…"
+                  value={replaceText}
+                  onChange={(e) => setReplaceText(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  onClick={() => void handleReplaceCurrent()}
+                  data-testid="editor-replace-one-btn"
+                >
+                  Replace
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void handleReplaceAll()}
+                  data-testid="editor-replace-all-btn"
+                >
+                  Replace All
+                </Button>
+              </>
             ) : null}
           </div>
-          {findStatus ? (
-            <span style={{ fontSize: '0.78rem', color: 'var(--ucs-color-text-secondary)' }}>
-              {findStatus}
-            </span>
-          ) : null}
+          <div className="studio-toolbar__group">
+            {findStatus ? (
+              <span
+                data-testid="editor-find-status"
+                style={{ fontSize: '0.78rem', color: 'var(--ucs-color-text-secondary)' }}
+              >
+                {findStatus}
+              </span>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setFindOpen(false)}
+              title="Close Find Bar (Esc)"
+              aria-label="Close Find Bar"
+            >
+              <X size={14} strokeWidth={2} aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       ) : null}
 

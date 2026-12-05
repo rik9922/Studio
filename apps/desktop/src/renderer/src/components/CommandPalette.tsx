@@ -133,7 +133,7 @@ export function CommandPalette(): React.ReactElement | null {
         },
         {
           id: 'open-search',
-          label: 'Switch to Full-Text Search (FTS5)',
+          label: 'Switch to Full-Text Search',
           run: () => void openTab('search'),
         },
         {

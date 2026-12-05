@@ -119,10 +119,18 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
       await page.waitForSelector('[data-testid="doc-corkboard-view"]');
       await page.getByTestId('doc-corkboard-btn').click();
 
-      // 3. 3D Book Preview -> lighting + return to 2D proof
+      // 3. 3D Book Preview -> lighting + closed/open presentation mode + return to 2D proof
       await page.getByTestId('nav-preview3d-btn').click();
       await page.waitForSelector('[data-testid="preview3d-studio-view"]');
       await page.getByTestId('preview3d-lighting-select').selectOption('warm-editorial');
+      expect(await page.getByTestId('preview3d-spread-indicator').textContent()).toContain(
+        'Spread 1',
+      );
+      await page.getByTestId('preview3d-mode-closed').click();
+      expect(await page.getByTestId('preview3d-spread-indicator').textContent()).toContain(
+        'front cover, spine',
+      );
+      await page.getByTestId('preview3d-mode-open').click();
       expect(await page.getByTestId('preview3d-spread-indicator').textContent()).toContain(
         'Spread 1',
       );
@@ -196,6 +204,32 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
           'Exported sync audit log',
         ),
       );
+
+      // 6. Return to Home Dashboard -> Open Built-in Sample Book (P5) -> verify cover art, compiled TOC in Publish, 3D Preview & Home card
+      await page.getByTestId('topbar-home-btn').click();
+      await page.waitForSelector('[data-testid="home-view"]');
+      await page.getByTestId('home-open-sample-btn').click();
+      await page.waitForSelector('[data-testid="workspace-view"]');
+      expect(await page.getByTestId('workspace-project-title').textContent()).toContain(
+        'Cartographer',
+      );
+      await page.getByTestId('nav-publish-btn').click();
+      await page.waitForSelector('[data-testid="publish-cover-thumb"]');
+      await page.getByTestId('publish-preview-btn').click();
+      await page.waitForSelector('[data-testid="page-preview-panel"]');
+      const previewText = await page.getByTestId('page-preview-panel').textContent();
+      expect(previewText).toContain('Chapter I — The Brass Compass');
+      expect(previewText).toContain('Chapter II — Lead, Rag & Presswork');
+
+      await page.getByTestId('nav-preview3d-btn').click();
+      await page.waitForSelector('[data-testid="preview3d-studio-view"]');
+      expect(await page.getByTestId('preview3d-studio-view').textContent()).toContain(
+        'Cover Art Attached',
+      );
+
+      await page.getByTestId('topbar-home-btn').click();
+      await page.waitForSelector('[data-testid="home-view"]');
+      expect(await page.locator('.project-card__cover-img').count()).toBeGreaterThanOrEqual(1);
 
       expect(pageErrors).toEqual([]);
     } finally {

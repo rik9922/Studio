@@ -44,7 +44,7 @@ export function SearchStudioView({
       <div>
         <h1 className="studio-hero__title">Project Full-Text Search</h1>
         <p className="studio-hero__lead">
-          Instant offline SQLite FTS5 search across all manuscript titles and body text.
+          Instant offline full-text search across all manuscript titles and body text.
         </p>
       </div>
 
@@ -85,7 +85,7 @@ export function SearchStudioView({
                   <div className="recent-item__meta">
                     <div className="studio-row">
                       <span className="recent-item__title">{hit.documentTitle}</span>
-                      <Badge tone="neutral">FTS5</Badge>
+                      <Badge tone="neutral">Match</Badge>
                     </div>
                     <p className="ucs-search-snippet">{hit.snippet}</p>
                   </div>

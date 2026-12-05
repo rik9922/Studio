@@ -62,7 +62,7 @@ export function WelcomeView(): React.ReactElement {
           <div className="studio-row studio-row--between" style={{ marginBottom: '8px' }}>
             <div className="studio-row">
               <Badge tone="info">Offline-First Desktop Studio</Badge>
-              <Badge tone="neutral">v0.1.0</Badge>
+              <Badge tone="neutral">Desktop Studio</Badge>
             </div>
             <ThemeToggle
               theme={preferences?.theme ?? 'light'}
@@ -173,9 +173,9 @@ export function WelcomeView(): React.ReactElement {
                   <dd className="studio-mono">{environmentCheck.appVersion}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Local SQLite Runtime</dt>
+                  <dt>Local Storage Engine</dt>
                   <dd className="studio-mono">
-                    SQLite {environmentCheck.sqliteVersion} (WAL + FTS5)
+                    Local Database Ready (v{environmentCheck.sqliteVersion})
                   </dd>
                 </div>
                 <div className="kv-row">

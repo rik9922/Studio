@@ -51,6 +51,7 @@ interface StudioStoreState {
   openProjectByPath: (projectPath: string) => Promise<void>;
   openProjectById: (projectId: string) => Promise<void>;
   createProject: (input: CommandPayloadMap['project.create']) => Promise<void>;
+  openSampleBook: () => Promise<void>;
   closeActiveProject: () => Promise<void>;
   renameProject: (projectId: string, title: string) => Promise<void>;
   updateProjectMetadata: (input: CommandPayloadMap['project.updateMetadata']) => Promise<void>;
@@ -58,7 +59,13 @@ interface StudioStoreState {
   archiveProject: (projectId: string, archived: boolean) => Promise<void>;
   removeRecent: (projectId: string) => Promise<void>;
   createDocument: (input: Omit<CommandPayloadMap['document.create'], 'projectId'>) => Promise<void>;
-  renameDocument: (documentId: string, title: string, language?: string) => Promise<void>;
+  renameDocument: (
+    documentId: string,
+    title: string,
+    language?: string,
+    wordGoal?: number,
+  ) => Promise<void>;
+  updateDocumentGoal: (documentId: string, wordGoal: number) => Promise<void>;
   deleteDocument: (documentId: string) => Promise<void>;
   createSection: (
     documentId: string,
@@ -68,7 +75,12 @@ interface StudioStoreState {
   updateSection: (
     documentId: string,
     sectionId: string,
-    patch: { title?: string; moveDirection?: 'up' | 'down' },
+    patch: {
+      title?: string;
+      synopsis?: string;
+      moveDirection?: 'up' | 'down';
+      targetPosition?: number;
+    },
   ) => Promise<void>;
   deleteSection: (documentId: string, sectionId: string) => Promise<void>;
   refreshActiveDocuments: () => Promise<void>;
@@ -401,6 +413,39 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     }
   },
 
+  async openSampleBook() {
+    set({ loading: true, bannerError: null, bannerInfo: null });
+    try {
+      const previousActive = get().activeProject;
+      const opened = await invokeCommand('project.createDemo', {});
+      if (previousActive && previousActive.manifest.projectId !== opened.manifest.projectId) {
+        await invokeCommand('project.close', {
+          projectId: previousActive.manifest.projectId,
+        }).catch(() => {});
+      }
+      const recents = await invokeCommand('workspace.listRecents', {});
+      const initialTab = opened.documents[0] ? `doc:${opened.documents[0].id}` : 'overview';
+      const openTabIds = ['overview', ...(initialTab !== 'overview' ? [initialTab] : [])];
+      const seq = ++layoutRequestSeq;
+      const persistedLayout = await invokeCommand('workspace.saveLayout', {
+        openTabIds,
+        activeTabId: initialTab,
+      });
+
+      set({
+        loading: false,
+        activeProject: opened,
+        recents,
+        layout: seq === layoutRequestSeq ? persistedLayout : get().layout,
+        saveState: opened.readOnly ? 'Read-only' : 'Saved',
+        bannerInfo: `Opened sample book "${opened.manifest.title}" — try Publish & Preview or 3D Book!`,
+        view: 'workspace',
+      });
+    } catch (err) {
+      set({ loading: false, bannerError: getErrorMessage(err) });
+    }
+  },
+
   async closeActiveProject() {
     const active = get().activeProject;
     if (active) {
@@ -538,7 +583,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     }
   },
 
-  async renameDocument(documentId, title, language) {
+  async renameDocument(documentId, title, language, wordGoal) {
     const active = get().activeProject;
     if (!active) return;
     set({ saveState: 'Saving', bannerError: null });
@@ -548,6 +593,29 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         documentId,
         title,
         ...(language ? { language } : {}),
+        ...(typeof wordGoal === 'number' ? { wordGoal } : {}),
+      });
+      const docs = await invokeCommand('document.list', {
+        projectId: active.manifest.projectId,
+      });
+      set({
+        activeProject: { ...active, documents: docs },
+        saveState: 'Saved',
+      });
+    } catch (err) {
+      set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
+    }
+  },
+
+  async updateDocumentGoal(documentId, wordGoal) {
+    const active = get().activeProject;
+    if (!active || active.readOnly) return;
+    set({ saveState: 'Saving', bannerError: null });
+    try {
+      await invokeCommand('document.rename', {
+        projectId: active.manifest.projectId,
+        documentId,
+        wordGoal: Math.max(0, Math.round(wordGoal)),
       });
       const docs = await invokeCommand('document.list', {
         projectId: active.manifest.projectId,

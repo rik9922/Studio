@@ -164,6 +164,8 @@ export class CommandDispatcher {
           payload as CommandPayloadMap['project.create'],
           correlationId,
         );
+      case 'project.createDemo':
+        return this.service.createDemoProject(correlationId);
       case 'project.open':
         return this.service.openProject(
           payload as CommandPayloadMap['project.open'],
@@ -377,6 +379,25 @@ export class CommandDispatcher {
       case 'composition.exportPdf':
         return this.service.exportCompositionPdf(
           payload as CommandPayloadMap['composition.exportPdf'],
+          correlationId,
+        );
+      case 'composition.listMasters':
+        return this.service.listCompositionMasters(
+          (payload as CommandPayloadMap['composition.listMasters']).projectId,
+        );
+      case 'composition.saveMaster':
+        return this.service.saveCompositionMaster(
+          payload as CommandPayloadMap['composition.saveMaster'],
+          correlationId,
+        );
+      case 'composition.applyMaster':
+        return this.service.applyCompositionMaster(
+          payload as CommandPayloadMap['composition.applyMaster'],
+          correlationId,
+        );
+      case 'composition.deleteMaster':
+        return this.service.deleteCompositionMaster(
+          payload as CommandPayloadMap['composition.deleteMaster'],
           correlationId,
         );
       case 'research.listSources':

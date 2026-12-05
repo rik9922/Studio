@@ -37,7 +37,55 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     void bootstrap();
+    const platform = window.studioApi?.getRuntimeInfo().platform ?? 'unknown';
+    document.documentElement.dataset.platform = platform;
   }, [bootstrap]);
+
+  // Native menu bar actions from Electron main process
+  useEffect(() => {
+    if (!window.studioApi?.onEvent) return;
+    return window.studioApi.onEvent((event) => {
+      if (event.type !== 'MenuAction') return;
+      const action = typeof event.payload.action === 'string' ? event.payload.action : '';
+      const state = useStudioStore.getState();
+      if (action === 'new-project' && state.preferences?.setupComplete) {
+        state.setNewProjectOpen(true);
+      } else if (
+        action === 'new-document' &&
+        state.activeProject &&
+        !state.activeProject.readOnly
+      ) {
+        window.dispatchEvent(new CustomEvent('ucs:studio-action', { detail: 'new-document' }));
+      } else if (action === 'preferences') {
+        state.setView('preferences');
+      } else if (action === 'command-palette') {
+        state.setCommandPaletteOpen(true);
+      } else if (action === 'toggle-left' && state.activeProject) {
+        void state.updateLayout({
+          focusMode: false,
+          leftPanelOpen: !state.layout.leftPanelOpen,
+        });
+      } else if (action === 'toggle-right' && state.activeProject) {
+        void state.updateLayout({
+          focusMode: false,
+          rightPanelOpen: !state.layout.rightPanelOpen,
+        });
+      } else if (action === 'toggle-focus' && state.activeProject) {
+        void state.updateLayout({ focusMode: !state.layout.focusMode });
+      } else if (
+        action === 'close-tab' &&
+        state.activeProject &&
+        state.layout.activeTabId &&
+        state.layout.openTabIds.length > 1
+      ) {
+        void state.closeTab(state.layout.activeTabId);
+      } else if (action === 'tour') {
+        state.setTourOpen(true);
+      } else if (action === 'find' || action.startsWith('format-')) {
+        window.dispatchEvent(new CustomEvent('ucs:editor-action', { detail: action }));
+      }
+    });
+  }, []);
 
   // Apply centralized theme & accessibility attributes to root document (§34.1, §34.5, UCS-SHELL-009)
   useEffect(() => {
@@ -77,10 +125,20 @@ export function App(): React.ReactElement {
       } else if (key === ',') {
         e.preventDefault();
         setView('preferences');
-      } else if (key === 'b' && activeProject && !e.defaultPrevented && !inRichEditor) {
+      } else if (
+        key === 'b' &&
+        activeProject &&
+        !e.defaultPrevented &&
+        (e.altKey || !inRichEditor)
+      ) {
         e.preventDefault();
         void updateLayout({ focusMode: false, leftPanelOpen: !layout.leftPanelOpen });
-      } else if (key === 'i' && activeProject && !e.defaultPrevented && !inRichEditor) {
+      } else if (
+        key === 'i' &&
+        activeProject &&
+        !e.defaultPrevented &&
+        (e.altKey || !inRichEditor)
+      ) {
         e.preventDefault();
         void updateLayout({ focusMode: false, rightPanelOpen: !layout.rightPanelOpen });
       } else if (key === 'f' && e.shiftKey && activeProject) {

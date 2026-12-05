@@ -57,14 +57,19 @@ import {
   type ReviewThread,
 } from './research-review-schemas.js';
 import {
+  CompositionApplyMasterPayloadSchema,
   CompositionCreatePagePayloadSchema,
+  CompositionDeleteMasterPayloadSchema,
   CompositionDeletePagePayloadSchema,
   CompositionExportPdfPayloadSchema,
+  CompositionListMastersPayloadSchema,
   CompositionListPagesPayloadSchema,
+  type CompositionMasterPage,
   type CompositionPage,
   CompositionPreflightPayloadSchema,
   type CompositionPreflightReport,
   CompositionSaveFramesPayloadSchema,
+  CompositionSaveMasterPayloadSchema,
   CompositionUpdatePagePayloadSchema,
 } from './composition-schemas.js';
 import {
@@ -119,6 +124,8 @@ export const ProjectManifestSchema = z
     description: z.string().max(2000).optional(),
     projectType: ProjectTypeSchema,
     intendedOutput: z.string().max(120).optional(),
+    coverAssetId: z.string().min(1).max(128).nullable().optional(),
+    wordGoal: z.number().int().min(0).max(2000000).optional(),
     archived: z.boolean().default(false),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
@@ -193,6 +200,9 @@ export const RecentProjectEntrySchema = z.object({
   updatedAt: z.string().datetime(),
   lastOpenedAt: z.string().datetime(),
   existsOnDisk: z.boolean(),
+  subtitle: z.string().optional(),
+  author: z.string().optional(),
+  coverDataUrl: z.string().optional(),
 });
 export type RecentProjectEntry = z.infer<typeof RecentProjectEntrySchema>;
 
@@ -218,6 +228,7 @@ export const SectionSummarySchema = z.object({
   position: z.number().int().nonnegative(),
   title: z.string().min(1).max(200),
   kind: SectionKindSchema,
+  synopsis: z.string().max(1000).default(''),
 });
 export type SectionSummary = z.infer<typeof SectionSummarySchema>;
 
@@ -227,6 +238,7 @@ export const DocumentSummarySchema = z.object({
   title: z.string().min(1).max(200),
   documentType: DocumentTypeSchema,
   language: z.string().min(2).max(32),
+  wordGoal: z.number().int().min(0).max(500000).default(1500),
   schemaVersion: z.number().int().positive(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
@@ -341,6 +353,7 @@ export const DomainEventSchema = z.object({
     'CompositionUpdated',
     'ExtensionUpdated',
     'SyncUpdated',
+    'MenuAction',
   ]),
   aggregateId: z.string().min(1),
   aggregateRevision: z.number().int().nonnegative(),
@@ -436,6 +449,8 @@ export const ProjectUpdateMetadataPayloadSchema = z
     language: z.string().trim().min(2).max(32).optional(),
     description: z.string().trim().max(2000).optional(),
     intendedOutput: z.string().trim().max(120).optional(),
+    coverAssetId: z.string().min(1).max(128).nullable().optional(),
+    wordGoal: z.number().int().min(0).max(2000000).optional(),
   })
   .strict();
 
@@ -479,8 +494,9 @@ export const DocumentRenamePayloadSchema = z
   .object({
     projectId: z.string().min(1).max(128),
     documentId: z.string().min(1).max(128),
-    title: z.string().trim().min(1, 'Document title is required').max(200),
+    title: z.string().trim().min(1, 'Document title is required').max(200).optional(),
     language: z.string().trim().min(2).max(32).optional(),
+    wordGoal: z.number().int().min(0).max(500000).optional(),
   })
   .strict();
 
@@ -507,7 +523,9 @@ export const SectionUpdatePayloadSchema = z
     sectionId: z.string().min(1).max(128),
     title: z.string().trim().min(1).max(200).optional(),
     kind: SectionKindSchema.optional(),
+    synopsis: z.string().max(1000).optional(),
     moveDirection: z.enum(['up', 'down']).optional(),
+    targetPosition: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -704,6 +722,7 @@ export const PublishPreflightPayloadSchema = z
     projectId: z.string().min(1).max(128),
     documentId: z.string().min(1).max(128),
     editionProfileId: z.string().min(1).max(128),
+    compileAllDocuments: z.boolean().optional(),
   })
   .strict();
 
@@ -712,6 +731,7 @@ export const PublishPreviewPayloadSchema = z
     projectId: z.string().min(1).max(128),
     documentId: z.string().min(1).max(128),
     editionProfileId: z.string().min(1).max(128),
+    compileAllDocuments: z.boolean().optional(),
   })
   .strict();
 
@@ -721,6 +741,7 @@ export const PublishExportPayloadSchema = z
     documentId: z.string().min(1).max(128),
     editionProfileId: z.string().min(1).max(128),
     outputPath: z.string().min(1).max(2048).optional(),
+    compileAllDocuments: z.boolean().optional(),
   })
   .strict();
 
@@ -744,6 +765,7 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'workspace.pickSavePath': WorkspacePickSavePathPayloadSchema,
   'workspace.runEnvironmentCheck': EmptyPayloadSchema,
   'project.create': ProjectCreatePayloadSchema,
+  'project.createDemo': EmptyPayloadSchema,
   'project.open': ProjectOpenPayloadSchema,
   'project.close': ProjectClosePayloadSchema,
   'project.rename': ProjectRenamePayloadSchema,
@@ -795,6 +817,10 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'composition.saveFrames': CompositionSaveFramesPayloadSchema,
   'composition.preflight': CompositionPreflightPayloadSchema,
   'composition.exportPdf': CompositionExportPdfPayloadSchema,
+  'composition.listMasters': CompositionListMastersPayloadSchema,
+  'composition.saveMaster': CompositionSaveMasterPayloadSchema,
+  'composition.applyMaster': CompositionApplyMasterPayloadSchema,
+  'composition.deleteMaster': CompositionDeleteMasterPayloadSchema,
   'research.listSources': ResearchProjectPayloadSchema,
   'research.createSource': ResearchCreateSourcePayloadSchema,
   'research.updateSource': ResearchUpdateSourcePayloadSchema,
@@ -864,6 +890,7 @@ export interface CommandResultMap {
   'workspace.pickSavePath': PickSavePathResult;
   'workspace.runEnvironmentCheck': EnvironmentCheck;
   'project.create': OpenedProject;
+  'project.createDemo': OpenedProject;
   'project.open': OpenedProject;
   'project.close': { closed: boolean };
   'project.rename': OpenedProject;
@@ -919,6 +946,10 @@ export interface CommandResultMap {
   'composition.saveFrames': CompositionPage;
   'composition.preflight': CompositionPreflightReport;
   'composition.exportPdf': ExportJobRecord;
+  'composition.listMasters': CompositionMasterPage[];
+  'composition.saveMaster': CompositionMasterPage;
+  'composition.applyMaster': CompositionPage;
+  'composition.deleteMaster': { deleted: boolean };
   'research.listSources': ResearchSource[];
   'research.createSource': ResearchSource;
   'research.updateSource': ResearchSource;
@@ -969,4 +1000,5 @@ export interface StudioBridgeApi {
     platform: string;
     appVersion: string;
   };
+  getPathForFile?: (file: unknown) => string | null;
 }

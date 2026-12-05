@@ -112,9 +112,9 @@ export function PreferencesView(): React.ReactElement {
             Appearance & Accessibility
           </h2>
           <p className="studio-card__subtitle">
-            Daylight Studio (Light) is the primary default per Spec §34.1. Switch between Light,
-            Dark, or System appearance, and enable high-contrast or reduced-motion modes — all
-            changes apply immediately and persist locally.
+            Daylight Studio (Light) is the primary default. Switch between Light, Dark, or System
+            appearance, and enable high-contrast or reduced-motion modes — all changes apply
+            immediately and persist locally.
           </p>
           <div className="studio-stack">
             <div className="ucs-field">

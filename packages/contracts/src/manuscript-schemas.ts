@@ -276,6 +276,12 @@ export type TrimSizePreset = z.infer<typeof TrimSizePresetSchema>;
 export const EditionTargetSchema = z.enum(['print-pdf', 'ebook-epub', 'both']);
 export type EditionTarget = z.infer<typeof EditionTargetSchema>;
 
+export const BookStyleThemeSchema = z.enum(['classic', 'modern', 'editorial']);
+export type BookStyleTheme = z.infer<typeof BookStyleThemeSchema>;
+
+export const SceneBreakOrnamentSchema = z.enum(['asterism', 'fleuron', 'rule', 'dots']);
+export type SceneBreakOrnament = z.infer<typeof SceneBreakOrnamentSchema>;
+
 export const EditionProfileConfigSchema = z.object({
   trimSize: TrimSizePresetSchema.default('6x9-trade'),
   marginTopMm: z.number().min(8).max(50).default(20),
@@ -289,6 +295,10 @@ export const EditionProfileConfigSchema = z.object({
   includeToc: z.boolean().default(true),
   runningHeader: z.boolean().default(true),
   pageNumbers: z.boolean().default(true),
+  bookStyle: BookStyleThemeSchema.default('classic'),
+  dropCaps: z.boolean().default(true),
+  sceneBreakOrnament: SceneBreakOrnamentSchema.default('asterism'),
+  coverAssetId: z.string().min(1).max(128).nullable().optional(),
 });
 export type EditionProfileConfig = z.infer<typeof EditionProfileConfigSchema>;
 

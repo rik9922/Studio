@@ -25,6 +25,20 @@
   border-bottom: 1px solid var(--ucs-color-border);
   z-index: var(--ucs-z-topbar);
   flex-shrink: 0;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+:root[data-platform='darwin'] .studio-topbar {
+  padding-left: 84px;
+}
+
+.studio-topbar button,
+.studio-topbar input,
+.studio-topbar select,
+.studio-topbar a,
+.studio-topbar [role='button'] {
+  -webkit-app-region: no-drag;
 }
 
 .studio-topbar__left,
@@ -48,6 +62,63 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Studio Personas — Affinity-style context switcher */
+.studio-persona-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--ucs-color-surface);
+  border: 1px solid var(--ucs-color-border);
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.studio-persona {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ucs-color-text-secondary);
+  font: inherit;
+  font-size: var(--ucs-text-ui-label);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.studio-persona:hover {
+  background: var(--ucs-color-surface-hover);
+  color: var(--ucs-color-text-primary);
+}
+
+.studio-persona:focus-visible {
+  outline: 2px solid var(--ucs-color-focus);
+  outline-offset: 1px;
+}
+
+.studio-persona--active,
+.studio-persona--active:hover {
+  background: var(--ucs-color-surface-elevated);
+  color: var(--ucs-color-accent);
+  box-shadow: var(--ucs-shadow-sm);
+}
+
+@media (max-width: 1180px) {
+  .studio-persona span {
+    display: none;
+  }
+  .studio-persona {
+    padding: 0 9px;
+  }
 }
 
 /* Welcome & Home Surfaces */
@@ -295,6 +366,10 @@
   padding: var(--ucs-space-6);
 }
 
+.workspace-surface--full {
+  padding: var(--ucs-space-4);
+}
+
 .workspace-surface__paper {
   max-width: 780px;
   margin: 0 auto;
@@ -306,6 +381,29 @@
   display: flex;
   flex-direction: column;
   gap: var(--ucs-space-5);
+}
+
+.workspace-surface__paper--full {
+  max-width: none;
+  width: 100%;
+  min-height: 100%;
+  padding: var(--ucs-space-5);
+}
+
+/* Studio Personas & Sidebar Groups */
+.nav-section-label {
+  font-size: var(--ucs-text-caption);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ucs-color-text-muted);
+  padding: var(--ucs-space-2) var(--ucs-space-2) 2px;
+}
+
+.nav-divider {
+  height: 1px;
+  background: var(--ucs-color-border);
+  margin: var(--ucs-space-2) 0;
 }
 
 /* Navigator Tree Items */
@@ -923,7 +1021,8 @@
   letter-spacing: 0.03em;
 }
 
-.ucs-book-style--classic .ucs-preview-body > p:first-of-type::first-letter {
+.ucs-preview-sheet--dropcaps .ucs-preview-body h1 + p::first-letter,
+.ucs-preview-sheet--dropcaps .ucs-preview-body > p:first-of-type::first-letter {
   float: left;
   font-size: 2.8em;
   line-height: 0.85;
@@ -945,4 +1044,128 @@
 .ucs-book-style--editorial .ucs-preview-body h2 {
   border-bottom: 1px solid var(--ucs-color-border-strong);
   padding-bottom: 4px;
+}
+
+/* Inline Find & Replace Highlights */
+.ucs-find-match {
+  background: var(--ucs-color-warning-subtle);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--ucs-color-warning);
+}
+
+.ucs-find-match--active {
+  background: var(--ucs-color-accent-subtle);
+  box-shadow: 0 0 0 2px var(--ucs-color-accent);
+}
+
+/* Corkboard Drag-and-Drop Card Polish */
+.corkboard-card[draggable='true'] {
+  cursor: grab;
+  transition:
+    border-color var(--ucs-duration-fast) var(--ucs-ease-standard),
+    transform var(--ucs-duration-fast) var(--ucs-ease-standard);
+}
+
+.corkboard-card--drag-over {
+  border-color: var(--ucs-color-accent);
+  box-shadow: var(--ucs-shadow-md);
+  transform: translateY(-2px);
+}
+
+/* Home Visual Project Grid */
+.project-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--ucs-space-4);
+}
+
+.project-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ucs-color-border);
+  border-radius: var(--ucs-radius-md);
+  background: var(--ucs-color-surface-elevated);
+  overflow: hidden;
+  box-shadow: var(--ucs-shadow-sm);
+  transition:
+    border-color var(--ucs-duration-fast) var(--ucs-ease-standard),
+    box-shadow var(--ucs-duration-fast) var(--ucs-ease-standard);
+}
+
+.project-card:hover {
+  border-color: var(--ucs-color-border-strong);
+  box-shadow: var(--ucs-shadow-md);
+}
+
+.project-card__cover {
+  height: 164px;
+  background: var(--ucs-color-surface);
+  border-bottom: 1px solid var(--ucs-color-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--ucs-space-3);
+  position: relative;
+  overflow: hidden;
+}
+
+.project-card__cover-img {
+  width: auto;
+  max-width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: var(--ucs-radius-sm);
+  box-shadow: var(--ucs-shadow-sm);
+}
+
+.project-card__cover-monogram {
+  font-family: var(--ucs-font-book);
+  font-size: 2.2rem;
+  font-weight: 700;
+  color: var(--ucs-color-accent);
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
+.project-card__body {
+  padding: var(--ucs-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-2);
+  flex: 1;
+}
+
+.project-card__footer {
+  padding: var(--ucs-space-3) var(--ucs-space-4);
+  border-top: 1px solid var(--ucs-color-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-2);
+}
+
+/* Drag-and-Drop File Zone */
+.ucs-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ucs-space-2);
+  padding: var(--ucs-space-4);
+  border: 1.5px dashed var(--ucs-color-border-strong);
+  border-radius: var(--ucs-radius-md);
+  background: var(--ucs-color-surface);
+  transition:
+    border-color var(--ucs-duration-fast) var(--ucs-ease-standard),
+    background var(--ucs-duration-fast) var(--ucs-ease-standard);
+}
+
+.ucs-dropzone--active {
+  border-color: var(--ucs-color-accent);
+  background: var(--ucs-color-accent-subtle);
+}
+
+.ucs-dropzone__label {
+  font-size: var(--ucs-text-ui-label);
+  color: var(--ucs-color-text-secondary);
+  font-weight: 500;
 }

@@ -10,12 +10,14 @@ files:
 asar: true
 npmRebuild: false
 mac:
+  icon: resources/icon.icns
   category: public.app-category.productivity
   target:
     - dmg
     - zip
   identity: null
 win:
+  icon: resources/icon.ico
   target:
     - nsis
     - zip

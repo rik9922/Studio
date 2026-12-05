@@ -20,6 +20,7 @@ export function ImportStudioView({
   const [sourceFormat, setSourceFormat] = useState<'markdown' | 'docx'>('markdown');
   const [filePath, setFilePath] = useState('');
   const [customTitle, setCustomTitle] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
 
@@ -84,8 +85,8 @@ export function ImportStudioView({
       <div>
         <h1 className="studio-hero__title">Non-Destructive Import Studio</h1>
         <p className="studio-hero__lead">
-          Import Markdown or DOCX manuscripts into canonical structured documents. Source files are
-          archived immutably by SHA-256 alongside a construct-level conversion report.
+          Import Markdown or DOCX manuscripts into structured documents. Source files are preserved
+          safely alongside a detailed conversion report.
         </p>
       </div>
 
@@ -110,28 +111,62 @@ export function ImportStudioView({
             </Button>
           </div>
 
-          <div className="ucs-field">
-            <label htmlFor="import-file-path" className="ucs-field__label">
-              Source File Path
-            </label>
-            <div className="studio-row">
-              <input
-                id="import-file-path"
-                data-testid="import-source-path-input"
-                className="ucs-input"
-                style={{ flex: 1 }}
-                placeholder={
-                  sourceFormat === 'markdown'
-                    ? '/path/to/manuscript.md'
-                    : '/path/to/manuscript.docx'
-                }
-                value={filePath}
-                onChange={(e) => setFilePath(e.target.value)}
-                required
-              />
-              <Button onClick={() => void handleBrowse()} disabled={busy}>
-                Browse…
-              </Button>
+          <div
+            className={`ucs-dropzone ${dragOver ? 'ucs-dropzone--active' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const first = Array.from(e.dataTransfer.files ?? [])[0];
+              if (!first) return;
+              const resolved =
+                window.studioApi?.getPathForFile?.(first) ??
+                ((first as File & { path?: string }).path || null);
+              if (!resolved) {
+                setStatus({
+                  tone: 'danger',
+                  text: 'Could not read dropped file path. Use Browse… to pick a file.',
+                });
+                return;
+              }
+              if (resolved.toLowerCase().endsWith('.docx')) {
+                setSourceFormat('docx');
+              } else {
+                setSourceFormat('markdown');
+              }
+              setFilePath(resolved);
+            }}
+          >
+            <span className="ucs-dropzone__label">
+              Drop a .md or .docx file here, or choose one below
+            </span>
+            <div className="ucs-field" style={{ width: '100%' }}>
+              <label htmlFor="import-file-path" className="ucs-field__label">
+                Source File Path
+              </label>
+              <div className="studio-row">
+                <input
+                  id="import-file-path"
+                  data-testid="import-source-path-input"
+                  className="ucs-input"
+                  style={{ flex: 1 }}
+                  placeholder={
+                    sourceFormat === 'markdown'
+                      ? '/path/to/manuscript.md'
+                      : '/path/to/manuscript.docx'
+                  }
+                  value={filePath}
+                  onChange={(e) => setFilePath(e.target.value)}
+                  required
+                />
+                <Button onClick={() => void handleBrowse()} disabled={busy}>
+                  Browse…
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -241,8 +276,7 @@ export function ImportStudioView({
                 ) : null}
 
                 <span className="recent-item__path">
-                  Imported {new Date(job.createdAt).toLocaleString()} · sha256:{' '}
-                  {job.sourceSha256?.slice(0, 16) ?? 'n/a'}…
+                  Imported {new Date(job.createdAt).toLocaleString()}
                 </span>
               </div>
             ))}

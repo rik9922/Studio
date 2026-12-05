@@ -74,12 +74,133 @@ function fontStack(family: EditionProfileConfig['fontFamily']): string {
   }
 }
 
+function sceneBreakMarkup(ornament: EditionProfileConfig['sceneBreakOrnament']): string {
+  switch (ornament) {
+    case 'fleuron':
+      return '<div class="ucs-scene-break" role="separator" aria-label="Scene break">&#x2766;</div>';
+    case 'dots':
+      return '<div class="ucs-scene-break" role="separator" aria-label="Scene break">&#x2022; &#x2022; &#x2022;</div>';
+    case 'rule':
+      return '<hr class="ucs-scene-rule" />';
+    case 'asterism':
+    default:
+      return '<div class="ucs-scene-break" role="separator" aria-label="Scene break">&#x2042;</div>';
+  }
+}
+
+function buildBookStyleCss(cfg: EditionProfileConfig): string {
+  const dropCapCss = cfg.dropCaps
+    ? `
+    .ucs-manuscript-body h1 + p::first-letter,
+    .ucs-chapter-body h1 + p::first-letter,
+    .ucs-manuscript-body > p:first-of-type::first-letter {
+      float: left;
+      font-size: 3.1em;
+      line-height: 0.82;
+      padding: 0.08em 0.14em 0 0;
+      font-weight: 700;
+    }
+    `
+    : '';
+
+  const themeCss =
+    cfg.bookStyle === 'modern'
+      ? `
+      .ucs-title-page { text-align: left; justify-content: flex-start; border-bottom: 3px solid #1c1917; }
+      .ucs-book-title { letter-spacing: -0.02em; font-weight: 700; }
+      h1 { font-size: 1.9em; letter-spacing: -0.02em; font-weight: 700; margin: 1.4em 0 0.6em; }
+      h2 { font-size: 1.3em; text-transform: uppercase; letter-spacing: 0.06em; color: #44403c; }
+      `
+      : cfg.bookStyle === 'editorial'
+        ? `
+      .ucs-book-title { font-style: italic; font-weight: 600; }
+      h1 { font-size: 1.85em; border-bottom: 1px solid #d6d3d1; padding-bottom: 0.25em; margin: 1.4em 0 0.6em; }
+      h2 { font-size: 1.35em; border-bottom: 1px solid #e7e5e4; padding-bottom: 0.2em; }
+      blockquote { border-left: 3px solid #1c1917; background: #fafaf9; padding: 0.6em 1em; }
+      `
+        : `
+      .ucs-book-title { letter-spacing: 0.04em; text-transform: uppercase; font-size: 2em; }
+      h1 { text-align: center; font-size: 1.75em; letter-spacing: 0.04em; margin: 1.6em 0 0.8em; }
+      h2 { font-size: 1.3em; font-style: italic; margin: 1.2em 0 0.5em; }
+      `;
+
+  return `
+    .ucs-scene-break {
+      text-align: center;
+      margin: 1.6em 0;
+      font-size: 1.15em;
+      letter-spacing: 0.25em;
+      color: #57534e;
+      page-break-before: avoid;
+    }
+    .ucs-scene-rule {
+      border: none;
+      border-top: 1px solid #a8a29e;
+      width: 32%;
+      margin: 1.8em auto;
+    }
+    .ucs-cover-page {
+      page-break-after: always;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100%;
+      margin: 0;
+      padding: 0;
+    }
+    .ucs-cover-page img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .ucs-chapter-break {
+      page-break-before: always;
+    }
+    ${themeCss}
+    ${dropCapCss}
+  `;
+}
+
+export function compileDocumentsIntoBook(
+  entries: ReadonlyArray<{ title: string; doc: ManuscriptDocument }>,
+): ManuscriptDocument {
+  const combined: ManuscriptNode[] = [];
+  entries.forEach((entry, idx) => {
+    const nodes = entry.doc.content ?? [];
+    const firstIsH1 = nodes[0]?.type === 'heading' && Number(nodes[0]?.attrs?.['level'] ?? 1) === 1;
+    if (!firstIsH1 && entry.title.trim()) {
+      combined.push({
+        type: 'heading',
+        attrs: { level: 1, chapterBreak: idx > 0 },
+        content: [{ type: 'text', text: entry.title.trim() }],
+      });
+    }
+    nodes.forEach((node, nIdx) => {
+      if (idx > 0 && nIdx === 0 && node.type === 'heading') {
+        combined.push({
+          ...node,
+          attrs: { ...(node.attrs ?? {}), chapterBreak: true },
+        });
+      } else {
+        combined.push(node);
+      }
+    });
+  });
+  return {
+    schemaVersion: 1,
+    type: 'doc',
+    content: combined.length > 0 ? combined : [{ type: 'paragraph', content: [] }],
+  };
+}
+
 function renderNodeToXhtml(
   node: ManuscriptNode,
   options: {
     resolveImageSrc: (attrs: Record<string, unknown> | undefined) => string | null;
     headingIds?: Map<number, string>;
     blockIndex?: number;
+    sceneBreakOrnament?: EditionProfileConfig['sceneBreakOrnament'];
   },
 ): string {
   switch (node.type) {
@@ -103,13 +224,14 @@ function renderNodeToXhtml(
     case 'hardBreak':
       return '<br />';
     case 'horizontalRule':
-      return '<hr />';
+      return sceneBreakMarkup(options.sceneBreakOrnament ?? 'asterism');
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.['level'] ?? 1)));
       const id =
         options.blockIndex !== undefined ? options.headingIds?.get(options.blockIndex) : undefined;
+      const chapterBreak = Boolean(node.attrs?.['chapterBreak']);
       const inner = (node.content ?? []).map((child) => renderNodeToXhtml(child, options)).join('');
-      return `<h${level}${id ? ` id="${escapeXml(id)}"` : ''}>${inner}</h${level}>`;
+      return `<h${level}${id ? ` id="${escapeXml(id)}"` : ''}${chapterBreak ? ' class="ucs-chapter-break"' : ''}>${inner}</h${level}>`;
     }
     case 'paragraph': {
       const inner = (node.content ?? []).map((child) => renderNodeToXhtml(child, options)).join('');
@@ -190,6 +312,7 @@ export function renderManuscriptToPagedHtml(params: {
       renderNodeToXhtml(node, {
         headingIds,
         blockIndex: idx,
+        sceneBreakOrnament: cfg.sceneBreakOrnament,
         resolveImageSrc: (attrs) => {
           const assetId = typeof attrs?.['assetId'] === 'string' ? attrs['assetId'] : null;
           if (assetId && assetDataUrls.has(assetId)) {
@@ -200,6 +323,14 @@ export function renderManuscriptToPagedHtml(params: {
       }),
     )
     .join('\n');
+
+  const coverAssetId = cfg.coverAssetId ?? manifest.coverAssetId ?? null;
+  const coverDataUrl = coverAssetId ? assetDataUrls.get(coverAssetId) : undefined;
+  const coverPageHtml = coverDataUrl
+    ? `<section class="ucs-cover-page" aria-label="Book Cover">
+        <img src="${escapeHtml(coverDataUrl)}" alt="${escapeHtml(manifest.title)} Cover" />
+      </section>`
+    : '';
 
   const titlePageHtml = cfg.includeTitlePage
     ? `<section class="ucs-title-page">
@@ -316,10 +447,12 @@ export function renderManuscriptToPagedHtml(params: {
     .ucs-figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; }
     .ucs-figure img { max-width: 100%; height: auto; }
     .ucs-figure figcaption { font-size: 0.85em; color: #57534e; margin-top: 0.4em; }
+    ${buildBookStyleCss(cfg)}
   </style>
 </head>
 <body>
-  <div class="ucs-page-sheet">
+  <div class="ucs-page-sheet ucs-book-style--${escapeHtml(cfg.bookStyle ?? 'classic')}">
+    ${coverPageHtml}
     ${titlePageHtml}
     ${tocHtml}
     <main class="ucs-manuscript-body">
@@ -339,6 +472,59 @@ export interface EpubAssetFile {
   fileName: string;
   mimeType: string;
   data: Buffer;
+  width?: number | null;
+  height?: number | null;
+}
+
+interface EpubChapterChunk {
+  id: string;
+  fileName: string;
+  title: string;
+  nodes: ManuscriptNode[];
+  blockOffset: number;
+}
+
+function splitManuscriptIntoChapters(
+  doc: ManuscriptDocument,
+  fallbackTitle: string,
+): EpubChapterChunk[] {
+  const chunks: EpubChapterChunk[] = [];
+  let currentNodes: ManuscriptNode[] = [];
+  let currentTitle = fallbackTitle;
+  let currentOffset = 0;
+
+  doc.content.forEach((node, idx) => {
+    const isH1 = node.type === 'heading' && Number(node.attrs?.['level'] ?? 1) === 1;
+    if (isH1 && currentNodes.length > 0) {
+      chunks.push({
+        id: `chapter-${chunks.length + 1}`,
+        fileName: `chapters/chapter-${chunks.length + 1}.xhtml`,
+        title: currentTitle,
+        nodes: currentNodes,
+        blockOffset: currentOffset,
+      });
+      currentNodes = [node];
+      currentTitle = extractNodeText(node).trim() || `Chapter ${chunks.length + 2}`;
+      currentOffset = idx;
+    } else {
+      if (isH1 && currentNodes.length === 0) {
+        currentTitle = extractNodeText(node).trim() || fallbackTitle;
+      }
+      currentNodes.push(node);
+    }
+  });
+
+  if (currentNodes.length > 0 || chunks.length === 0) {
+    chunks.push({
+      id: `chapter-${chunks.length + 1}`,
+      fileName: `chapters/chapter-${chunks.length + 1}.xhtml`,
+      title: currentTitle,
+      nodes: currentNodes,
+      blockOffset: currentOffset,
+    });
+  }
+
+  return chunks;
 }
 
 export function buildEpub3Archive(params: {
@@ -355,17 +541,26 @@ export function buildEpub3Archive(params: {
   const bookTitle = manifest.title || documentTitle || 'Untitled Book';
   const author = manifest.author || 'Unknown Author';
   const modifiedUtc = modifiedIso.replace(/\.\d+Z$/, 'Z');
+  const coverAssetId = cfg.coverAssetId ?? manifest.coverAssetId ?? null;
 
   const assetHrefById = new Map<string, string>();
   const assetManifestItems: string[] = [];
   const assetZipEntries: ZipInputEntry[] = [];
+  let coverItemId: string | null = null;
+  let coverHref: string | null = null;
 
   assets.forEach((asset, idx) => {
     const safeName = asset.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
     const href = `images/asset-${idx + 1}-${safeName}`;
+    const itemId = `asset-${idx + 1}`;
+    const isCover = Boolean(coverAssetId && asset.assetId === coverAssetId);
+    if (isCover) {
+      coverItemId = itemId;
+      coverHref = href;
+    }
     assetHrefById.set(asset.assetId, `../${href}`);
     assetManifestItems.push(
-      `    <item id="asset-${idx + 1}" href="${escapeXml(href)}" media-type="${escapeXml(asset.mimeType)}" />`,
+      `    <item id="${itemId}" href="${escapeXml(href)}" media-type="${escapeXml(asset.mimeType)}"${isCover ? ' properties="cover-image"' : ''} />`,
     );
     assetZipEntries.push({
       name: `OEBPS/${href}`,
@@ -377,21 +572,7 @@ export function buildEpub3Archive(params: {
   const headingIds = new Map<number, string>();
   outline.forEach((item) => headingIds.set(item.blockIndex, item.id));
 
-  const bodyXhtml = doc.content
-    .map((node, idx) =>
-      renderNodeToXhtml(node, {
-        headingIds,
-        blockIndex: idx,
-        resolveImageSrc: (attrs) => {
-          const assetId = typeof attrs?.['assetId'] === 'string' ? attrs['assetId'] : null;
-          if (assetId && assetHrefById.has(assetId)) {
-            return assetHrefById.get(assetId)!;
-          }
-          return null;
-        },
-      }),
-    )
-    .join('\n      ');
+  const chapters = splitManuscriptIntoChapters(doc, bookTitle);
 
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -415,17 +596,30 @@ table { width: 100%; border-collapse: collapse; margin: 1em 0; }
 th, td { border: 1px solid #d6d3d1; padding: 0.4em; text-align: left; }
 figure { margin: 1em 0; text-align: center; }
 figure img { max-width: 100%; height: auto; }
+${buildBookStyleCss(cfg)}
 `;
+
+  const blockToChapterFile = new Map<number, string>();
+  chapters.forEach((ch) => {
+    ch.nodes.forEach((_n, localIdx) => {
+      blockToChapterFile.set(ch.blockOffset + localIdx, ch.fileName);
+    });
+  });
 
   const tocItems =
     outline.length > 0
       ? outline
-          .map(
-            (item) =>
-              `        <li><a href="chapters/manuscript.xhtml#${escapeXml(item.id)}">${escapeXml(item.text)}</a></li>`,
-          )
+          .map((item) => {
+            const chapterHref = blockToChapterFile.get(item.blockIndex) ?? chapters[0]!.fileName;
+            return `        <li><a href="${escapeXml(chapterHref)}#${escapeXml(item.id)}">${escapeXml(item.text)}</a></li>`;
+          })
           .join('\n')
-      : `        <li><a href="chapters/manuscript.xhtml">${escapeXml(bookTitle)}</a></li>`;
+      : chapters
+          .map(
+            (ch) =>
+              `        <li><a href="${escapeXml(ch.fileName)}">${escapeXml(ch.title)}</a></li>`,
+          )
+          .join('\n');
 
   const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -446,21 +640,75 @@ ${tocItems}
 </html>
 `;
 
-  const manuscriptXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+  const chapterZipEntries: ZipInputEntry[] = [];
+  const chapterManifestItems: string[] = [];
+  const spineItems: string[] = [];
+
+  if (coverHref) {
+    const coverXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(lang)}" lang="${escapeXml(lang)}">
   <head>
     <meta charset="UTF-8" />
-    <title>${escapeXml(bookTitle)}</title>
+    <title>Cover</title>
+    <link rel="stylesheet" type="text/css" href="styles/book.css" />
+  </head>
+  <body>
+    <section class="ucs-cover-page">
+      <img src="${escapeXml(coverHref)}" alt="${escapeXml(bookTitle)} Cover" />
+    </section>
+  </body>
+</html>
+`;
+    chapterZipEntries.push({ name: 'OEBPS/cover.xhtml', data: Buffer.from(coverXhtml, 'utf8') });
+    chapterManifestItems.push(
+      '    <item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml" />',
+    );
+    spineItems.push('    <itemref idref="cover-page" />');
+  }
+
+  chapters.forEach((ch) => {
+    const bodyXhtml = ch.nodes
+      .map((node, localIdx) =>
+        renderNodeToXhtml(node, {
+          headingIds,
+          blockIndex: ch.blockOffset + localIdx,
+          sceneBreakOrnament: cfg.sceneBreakOrnament,
+          resolveImageSrc: (attrs) => {
+            const assetId = typeof attrs?.['assetId'] === 'string' ? attrs['assetId'] : null;
+            if (assetId && assetHrefById.has(assetId)) {
+              return assetHrefById.get(assetId)!;
+            }
+            return null;
+          },
+        }),
+      )
+      .join('\n      ');
+
+    const chapterXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(lang)}" lang="${escapeXml(lang)}">
+  <head>
+    <meta charset="UTF-8" />
+    <title>${escapeXml(ch.title)}</title>
     <link rel="stylesheet" type="text/css" href="../styles/book.css" />
   </head>
   <body>
-    <section>
+    <section class="ucs-chapter-body">
       ${bodyXhtml}
     </section>
   </body>
 </html>
 `;
+    chapterZipEntries.push({
+      name: `OEBPS/${ch.fileName}`,
+      data: Buffer.from(chapterXhtml, 'utf8'),
+    });
+    chapterManifestItems.push(
+      `    <item id="${escapeXml(ch.id)}" href="${escapeXml(ch.fileName)}" media-type="application/xhtml+xml" />`,
+    );
+    spineItems.push(`    <itemref idref="${escapeXml(ch.id)}" />`);
+  });
 
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="${escapeXml(lang)}">
@@ -469,16 +717,18 @@ ${tocItems}
     <dc:title>${escapeXml(bookTitle)}</dc:title>
     <dc:language>${escapeXml(lang)}</dc:language>
     <dc:creator>${escapeXml(author)}</dc:creator>
-    <meta property="dcterms:modified">${escapeXml(modifiedUtc)}</meta>
+    <meta property="dcterms:modified">${escapeXml(modifiedUtc)}</meta>${
+      coverItemId ? `\n    <meta name="cover" content="${escapeXml(coverItemId)}" />` : ''
+    }
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />
     <item id="css" href="styles/book.css" media-type="text/css" />
-    <item id="manuscript" href="chapters/manuscript.xhtml" media-type="application/xhtml+xml" />
+${chapterManifestItems.join('\n')}
 ${assetManifestItems.join('\n')}
   </manifest>
   <spine>
-    <itemref idref="manuscript" />
+${spineItems.join('\n')}
   </spine>
 </package>
 `;
@@ -490,7 +740,7 @@ ${assetManifestItems.join('\n')}
     { name: 'OEBPS/content.opf', data: Buffer.from(contentOpf, 'utf8') },
     { name: 'OEBPS/nav.xhtml', data: Buffer.from(navXhtml, 'utf8') },
     { name: 'OEBPS/styles/book.css', data: Buffer.from(bookCss, 'utf8') },
-    { name: 'OEBPS/chapters/manuscript.xhtml', data: Buffer.from(manuscriptXhtml, 'utf8') },
+    ...chapterZipEntries,
     ...assetZipEntries,
   ];
 

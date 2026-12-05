@@ -79,10 +79,55 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
       await page.getByTestId('comp-redo-btn').click();
       await page.waitForSelector('[data-testid="comp-frame-0"]');
 
+      // Exercise P4 Inspector controls & Zoom (button + non-passive wheel) + Master Pages
+      await page.getByTestId('comp-inspector-font-family').selectOption('mono');
+      await page.getByTestId('comp-inspector-text-align').selectOption('center');
+      await page.getByTestId('comp-inspector-rotation').fill('4');
+
+      // Changing master selection while unsaved changes exist MUST NOT wipe unsaved framesDraft
+      await page.getByTestId('comp-master-select').selectOption('master:two-column');
+      expect(await page.getByTestId('comp-inspector-rotation').inputValue()).toBe('4');
+      expect(await page.getByTestId('comp-save-frames-btn').textContent()).toBe('Save Layout*');
+
+      await page.getByTestId('comp-zoom-in-btn').click();
+      expect(await page.getByTestId('comp-zoom-readout').textContent()).toBe('115%');
+      const wheelDefaultPrevented = await page.evaluate(() => {
+        const vp = document.querySelector('[data-testid="comp-pasteboard-viewport"]');
+        if (!vp) return false;
+        const evt = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+        return !vp.dispatchEvent(evt);
+      });
+      expect(wheelDefaultPrevented).toBe(true);
+      await page.getByTestId('comp-reset-view-btn').click();
+      expect(await page.getByTestId('comp-zoom-readout').textContent()).toBe('100%');
+
       await page.getByTestId('comp-save-frames-btn').click();
       await page.waitForFunction(() =>
         (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
           'Saved 1 layout frame',
+        ),
+      );
+
+      // Save as custom Master Page, delete it, and apply a built-in Master Page
+      await page.getByTestId('comp-toggle-save-master-btn').click();
+      await page.getByTestId('comp-save-master-name-input').fill('E2E Custom Master');
+      await page.getByTestId('comp-save-master-submit-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
+          'Saved reusable master',
+        ),
+      );
+      await page.getByTestId('comp-delete-master-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
+          'Deleted custom master',
+        ),
+      );
+      await page.getByTestId('comp-master-select').selectOption('master:two-column');
+      await page.getByTestId('comp-apply-master-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
+          'Applied "two-column" master layout',
         ),
       );
 

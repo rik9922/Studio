@@ -4,7 +4,7 @@ import { Button, Dialog } from '@ucs/design-system';
 const TOUR_STEPS = [
   {
     title: '1. Local-First Portable Packages',
-    body: 'Every project lives as a self-contained folder on your disk with a readable project.json manifest, a local SQLite database, and content-addressed asset folders. You can back it up, move it, or open it on macOS and Windows without any cloud account.',
+    body: 'Every project lives as a self-contained folder on your disk with a readable project manifest, a local database, and organized asset folders. You can back it up, move it, or open it on macOS and Windows without any cloud account.',
   },
   {
     title: '2. Calm 4-Zone Studio Workspace',
@@ -12,7 +12,7 @@ const TOUR_STEPS = [
   },
   {
     title: '3. Honest Durable Save States',
-    body: 'The status bar only displays "Saved" after your local SQLite transaction and manifest commit succeed. Keyboard command search (Cmd/Ctrl+K) gives instant access to workspace navigation and project actions.',
+    body: 'The status bar only displays "Saved" after your local storage commit succeeds. Keyboard command search (Cmd/Ctrl+K) gives instant access to workspace navigation and project actions.',
   },
 ];
 

@@ -1,8 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { Badge, Button, Dialog, EmptyState, ThemeToggle } from '@ucs/design-system';
+import { BookOpen } from 'lucide-react';
 import { useSystemTheme } from '../hooks/useSystemTheme.js';
 import { invokeCommand } from '../ipc-client.js';
 import { useStudioStore } from '../store/useStudioStore.js';
+
+function getMonogram(title: string): string {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
+  }
+  return title.trim().slice(0, 2).toUpperCase() || 'BK';
+}
 
 export function HomeView(): React.ReactElement {
   const recents = useStudioStore((s) => s.recents);
@@ -12,6 +21,7 @@ export function HomeView(): React.ReactElement {
   const setNewProjectOpen = useStudioStore((s) => s.setNewProjectOpen);
   const setTourOpen = useStudioStore((s) => s.setTourOpen);
   const setView = useStudioStore((s) => s.setView);
+  const openSampleBook = useStudioStore((s) => s.openSampleBook);
   const openProjectById = useStudioStore((s) => s.openProjectById);
   const openProjectByPath = useStudioStore((s) => s.openProjectByPath);
   const restoreArchive = useStudioStore((s) => s.restoreArchive);
@@ -99,9 +109,8 @@ export function HomeView(): React.ReactElement {
         <header className="studio-row studio-row--between">
           <div>
             <h1 className="studio-hero__title">Projects</h1>
-            <p className="studio-hero__lead">
-              Local workspace:{' '}
-              <span className="studio-mono">{preferences?.defaultWorkspacePath}</span>
+            <p className="studio-hero__lead" title={preferences?.defaultWorkspacePath}>
+              Offline-first desktop studio for books, research, and print-ready editions.
             </p>
           </div>
           <div className="studio-row">
@@ -111,6 +120,10 @@ export function HomeView(): React.ReactElement {
               data-testid="home-new-project-btn"
             >
               New Project
+            </Button>
+            <Button onClick={() => void openSampleBook()} data-testid="home-open-sample-btn">
+              <BookOpen size={14} strokeWidth={1.8} style={{ marginRight: 5 }} />
+              Open Sample Book
             </Button>
             <Button onClick={handleBrowseExisting} data-testid="home-open-project-btn">
               Open Project Folder…
@@ -159,7 +172,7 @@ export function HomeView(): React.ReactElement {
                 aria-label="Filter recent projects"
                 className="ucs-input"
                 style={{ width: '240px', padding: '5px 10px' }}
-                placeholder="Filter by title or path…"
+                placeholder="Filter by title or type…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -184,23 +197,48 @@ export function HomeView(): React.ReactElement {
               }
               action={
                 recents.length === 0 ? (
-                  <Button variant="primary" onClick={() => setNewProjectOpen(true)}>
-                    Create Your First Project
-                  </Button>
+                  <div className="studio-row">
+                    <Button variant="primary" onClick={() => setNewProjectOpen(true)}>
+                      Create Your First Project
+                    </Button>
+                    <Button onClick={() => void openSampleBook()}>Open Sample Book</Button>
+                  </div>
                 ) : undefined
               }
             />
           ) : (
-            <div className="recent-list" data-testid="recent-projects-list">
+            <div className="project-card-grid" data-testid="recent-projects-list">
               {filteredRecents.map((entry) => (
                 <article
                   key={entry.projectId}
-                  className="recent-item"
+                  className="project-card"
                   data-testid={`recent-item-${entry.projectId}`}
+                  title={entry.packagePath}
                 >
-                  <div className="recent-item__meta">
-                    <div className="studio-row" style={{ gap: '8px' }}>
+                  <div className="project-card__cover">
+                    {entry.coverDataUrl ? (
+                      <img
+                        src={entry.coverDataUrl}
+                        alt={`${entry.title} cover`}
+                        className="project-card__cover-img"
+                      />
+                    ) : (
+                      <span className="project-card__cover-monogram" aria-hidden="true">
+                        {getMonogram(entry.title)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="project-card__body">
+                    <div className="studio-row" style={{ gap: '6px' }}>
                       <span className="recent-item__title">{entry.title}</span>
+                    </div>
+                    {entry.author || entry.subtitle ? (
+                      <span className="ucs-field__hint" style={{ margin: 0 }}>
+                        {[entry.author, entry.subtitle].filter(Boolean).join(' · ')}
+                      </span>
+                    ) : null}
+                    <div className="studio-row" style={{ gap: '6px', marginTop: 'auto' }}>
                       <Badge tone="neutral">{entry.projectType}</Badge>
                       <Badge tone="info">
                         {entry.documentCount} {entry.documentCount === 1 ? 'doc' : 'docs'}
@@ -208,12 +246,12 @@ export function HomeView(): React.ReactElement {
                       {entry.archived ? <Badge tone="warning">Archived</Badge> : null}
                       {!entry.existsOnDisk ? <Badge tone="danger">Not found on disk</Badge> : null}
                     </div>
-                    <div className="recent-item__path" title={entry.packagePath}>
-                      {entry.packagePath}
-                    </div>
+                    <span className="ucs-field__hint" style={{ margin: 0 }}>
+                      Updated {new Date(entry.updatedAt).toLocaleDateString()}
+                    </span>
                   </div>
 
-                  <div className="studio-row" style={{ flexShrink: 0 }}>
+                  <div className="project-card__footer" style={{ flexWrap: 'wrap' }}>
                     <Button
                       variant="primary"
                       size="sm"
@@ -222,38 +260,40 @@ export function HomeView(): React.ReactElement {
                     >
                       Open
                     </Button>
-                    <Button
-                      size="sm"
-                      disabled={!entry.existsOnDisk}
-                      onClick={() => {
-                        setRenameTarget({ projectId: entry.projectId, title: entry.title });
-                        setRenameInput(entry.title);
-                      }}
-                    >
-                      Rename
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={!entry.existsOnDisk}
-                      onClick={() => void duplicateProject(entry.projectId)}
-                    >
-                      Duplicate
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={!entry.existsOnDisk}
-                      onClick={() => void archiveProject(entry.projectId, !entry.archived)}
-                    >
-                      {entry.archived ? 'Unarchive' : 'Archive'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title="Remove from Recents list without deleting files on disk"
-                      onClick={() => void removeRecent(entry.projectId)}
-                    >
-                      Remove
-                    </Button>
+                    <div className="studio-row" style={{ gap: '4px' }}>
+                      <Button
+                        size="sm"
+                        disabled={!entry.existsOnDisk}
+                        onClick={() => {
+                          setRenameTarget({ projectId: entry.projectId, title: entry.title });
+                          setRenameInput(entry.title);
+                        }}
+                      >
+                        Rename
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={!entry.existsOnDisk}
+                        onClick={() => void duplicateProject(entry.projectId)}
+                      >
+                        Duplicate
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={!entry.existsOnDisk}
+                        onClick={() => void archiveProject(entry.projectId, !entry.archived)}
+                      >
+                        {entry.archived ? 'Unarchive' : 'Archive'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="Remove from Recents list without deleting files on disk"
+                        onClick={() => void removeRecent(entry.projectId)}
+                      >
+                        Remove
+                      </Button>
+                    </div>
                   </div>
                 </article>
               ))}
@@ -282,10 +322,7 @@ export function HomeView(): React.ReactElement {
                 autoFocus
                 required
               />
-              <span className="ucs-field__hint">
-                Select a folder containing a valid project.json manifest and
-                database/project.sqlite.
-              </span>
+              <span className="ucs-field__hint">Select a Studio project folder to open.</span>
             </div>
             <div className="studio-row studio-row--between">
               <Button variant="ghost" onClick={() => setOpenByPathDialog(false)}>

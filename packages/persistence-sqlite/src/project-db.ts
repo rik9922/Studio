@@ -2,13 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
+  CompositionMasterPageSchema,
   EditionProfileConfigSchema,
   ManuscriptDocumentSchema,
   PROJECT_DB_SCHEMA_VERSION,
   StudioError,
   type AssetRecord,
   type CompositionFrame,
+  type CompositionFrameFontFamily,
+  type CompositionFrameImageFit,
+  type CompositionFrameTextAlign,
   type CompositionFrameType,
+  type CompositionMasterPage,
   type CompositionPage,
   type DocumentSummary,
   type DocumentType,
@@ -397,6 +402,28 @@ function configureConnectionPragmas(db: DatabaseSync, readOnly: boolean): void {
   }
 }
 
+function ensureColumn(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  definitionSql: string,
+): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definitionSql}`);
+  }
+}
+
+function ensureAdditiveColumns(db: DatabaseSync): void {
+  ensureColumn(db, 'documents', 'word_goal', 'INTEGER NOT NULL DEFAULT 1500');
+  ensureColumn(db, 'sections', 'synopsis', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'composition_frames', 'font_family', "TEXT NOT NULL DEFAULT 'serif'");
+  ensureColumn(db, 'composition_frames', 'text_align', "TEXT NOT NULL DEFAULT 'left'");
+  ensureColumn(db, 'composition_frames', 'opacity', 'REAL NOT NULL DEFAULT 1');
+  ensureColumn(db, 'composition_frames', 'rotation_deg', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'composition_frames', 'image_fit', "TEXT NOT NULL DEFAULT 'cover'");
+}
+
 class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
   public readonly projectId: string;
   public readonly dbPath: string;
@@ -412,6 +439,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       configureConnectionPragmas(this.db, readOnly);
       if (!readOnly) {
         runMigrations(this.db, PROJECT_MIGRATIONS);
+        ensureAdditiveColumns(this.db);
       }
       const meta = this.getProjectMeta();
       this.projectId = meta['project_id'] ?? '';
@@ -466,10 +494,19 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       .run(key, value);
   }
 
+  private hasColumn(table: string, column: string): boolean {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    return cols.some((c) => c.name === column);
+  }
+
   listDocuments(): DocumentSummary[] {
+    const hasWordGoal = this.hasColumn('documents', 'word_goal');
+    const hasSynopsis = this.hasColumn('sections', 'synopsis');
     const docs = this.db
       .prepare(
-        `SELECT id, project_id, title, document_type, language, schema_version, created_at, updated_at
+        `SELECT id, project_id, title, document_type, language, ${
+          hasWordGoal ? 'word_goal' : '1500 AS word_goal'
+        }, schema_version, created_at, updated_at
          FROM documents
          ORDER BY created_at ASC`,
       )
@@ -479,13 +516,16 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       title: string;
       document_type: DocumentType;
       language: string;
+      word_goal: number;
       schema_version: number;
       created_at: string;
       updated_at: string;
     }>;
 
     const sectionStmt = this.db.prepare(
-      `SELECT id, document_id, parent_id, position, title, kind
+      `SELECT id, document_id, parent_id, position, title, kind, ${
+        hasSynopsis ? 'synopsis' : "'' AS synopsis"
+      }
        FROM sections
        WHERE document_id = ?
        ORDER BY position ASC`,
@@ -499,6 +539,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         position: number;
         title: string;
         kind: SectionKind;
+        synopsis: string;
       }>;
       return {
         id: doc.id,
@@ -506,6 +547,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         title: doc.title,
         documentType: doc.document_type,
         language: doc.language,
+        wordGoal: Number(doc.word_goal ?? 1500),
         schemaVersion: doc.schema_version,
         createdAt: doc.created_at,
         updatedAt: doc.updated_at,
@@ -516,15 +558,20 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           position: s.position,
           title: s.title,
           kind: s.kind,
+          synopsis: s.synopsis ?? '',
         })),
       };
     });
   }
 
   getDocument(documentId: string): DocumentSummary | null {
+    const hasWordGoal = this.hasColumn('documents', 'word_goal');
+    const hasSynopsis = this.hasColumn('sections', 'synopsis');
     const doc = this.db
       .prepare(
-        `SELECT id, project_id, title, document_type, language, schema_version, created_at, updated_at
+        `SELECT id, project_id, title, document_type, language, ${
+          hasWordGoal ? 'word_goal' : '1500 AS word_goal'
+        }, schema_version, created_at, updated_at
          FROM documents
          WHERE id = ?`,
       )
@@ -535,6 +582,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           title: string;
           document_type: DocumentType;
           language: string;
+          word_goal: number;
           schema_version: number;
           created_at: string;
           updated_at: string;
@@ -545,7 +593,9 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
     const sections = this.db
       .prepare(
-        `SELECT id, document_id, parent_id, position, title, kind
+        `SELECT id, document_id, parent_id, position, title, kind, ${
+          hasSynopsis ? 'synopsis' : "'' AS synopsis"
+        }
          FROM sections
          WHERE document_id = ?
          ORDER BY position ASC`,
@@ -557,6 +607,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       position: number;
       title: string;
       kind: SectionKind;
+      synopsis: string;
     }>;
 
     return {
@@ -565,6 +616,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       title: doc.title,
       documentType: doc.document_type,
       language: doc.language,
+      wordGoal: Number(doc.word_goal ?? 1500),
       schemaVersion: doc.schema_version,
       createdAt: doc.created_at,
       updatedAt: doc.updated_at,
@@ -575,6 +627,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         position: s.position,
         title: s.title,
         kind: s.kind,
+        synopsis: s.synopsis ?? '',
       })),
     };
   }
@@ -627,8 +680,9 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
   updateDocument(input: {
     documentId: string;
-    title: string;
+    title?: string;
     language?: string;
+    wordGoal?: number;
     nowIso: string;
   }): DocumentSummary {
     this.assertWritable();
@@ -636,13 +690,17 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     if (!existing) {
       throw new StudioError('DOCUMENT_NOT_FOUND', `Document "${input.documentId}" was not found.`);
     }
+    const nextTitle = input.title ?? existing.title;
     const nextLang = input.language ?? existing.language;
+    const nextWordGoal = input.wordGoal ?? existing.wordGoal;
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db
-        .prepare('UPDATE documents SET title = ?, language = ?, updated_at = ? WHERE id = ?')
-        .run(input.title, nextLang, input.nowIso, input.documentId);
+        .prepare(
+          'UPDATE documents SET title = ?, language = ?, word_goal = ?, updated_at = ? WHERE id = ?',
+        )
+        .run(nextTitle, nextLang, nextWordGoal, input.nowIso, input.documentId);
 
       // Preserve existing indexed body text while updating title atomically (no duplicate/stale FTS5 rows)
       const existingSearch = this.db
@@ -659,7 +717,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         .run(
           input.documentId,
           existingSearch?.node_id ?? input.documentId,
-          input.title,
+          nextTitle,
           existingSearch?.body ?? '',
         );
 
@@ -746,6 +804,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       position: nextPosition,
       title: input.title,
       kind: input.kind,
+      synopsis: '',
     };
   }
 
@@ -754,7 +813,9 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     sectionId: string;
     title?: string;
     kind?: SectionKind;
+    synopsis?: string;
     moveDirection?: 'up' | 'down';
+    targetPosition?: number;
     nowIso: string;
   }): SectionSummary[] {
     this.assertWritable();
@@ -773,12 +834,33 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       const target = doc.sections[idx]!;
       const nextTitle = input.title ?? target.title;
       const nextKind = input.kind ?? target.kind;
+      const nextSynopsis = input.synopsis ?? target.synopsis;
 
       this.db
-        .prepare('UPDATE sections SET title = ?, kind = ? WHERE id = ? AND document_id = ?')
-        .run(nextTitle, nextKind, input.sectionId, input.documentId);
+        .prepare(
+          'UPDATE sections SET title = ?, kind = ?, synopsis = ? WHERE id = ? AND document_id = ?',
+        )
+        .run(nextTitle, nextKind, nextSynopsis, input.sectionId, input.documentId);
 
-      if (input.moveDirection) {
+      if (typeof input.targetPosition === 'number') {
+        const clampedTarget = Math.max(0, Math.min(doc.sections.length - 1, input.targetPosition));
+        if (clampedTarget !== idx) {
+          const reordered = [...doc.sections];
+          const [moved] = reordered.splice(idx, 1);
+          reordered.splice(clampedTarget, 0, moved!);
+          // Shift to temporary negative positions first to satisfy UNIQUE(document_id, parent_id, position)
+          for (let i = 0; i < reordered.length; i += 1) {
+            this.db
+              .prepare('UPDATE sections SET position = ? WHERE id = ?')
+              .run(-(i + 1000), reordered[i]!.id);
+          }
+          for (let i = 0; i < reordered.length; i += 1) {
+            this.db
+              .prepare('UPDATE sections SET position = ? WHERE id = ?')
+              .run(i, reordered[i]!.id);
+          }
+        }
+      } else if (input.moveDirection) {
         const swapIdx = input.moveDirection === 'up' ? idx - 1 : idx + 1;
         if (swapIdx >= 0 && swapIdx < doc.sections.length) {
           const other = doc.sections[swapIdx]!;
@@ -2313,12 +2395,18 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
   private listFramesForPage(pageId: string): CompositionFrame[] {
     if (!this.hasTable('composition_frames')) return [];
+    const hasExtended = this.hasColumn('composition_frames', 'font_family');
     const rows = this.db
       .prepare(
-        `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt
-         FROM composition_frames
-         WHERE page_id = ?
-         ORDER BY z_index ASC, id ASC`,
+        hasExtended
+          ? `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit
+             FROM composition_frames
+             WHERE page_id = ?
+             ORDER BY z_index ASC, id ASC`
+          : `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, 'serif' AS font_family, 'left' AS text_align, 1 AS opacity, 0 AS rotation_deg, 'cover' AS image_fit
+             FROM composition_frames
+             WHERE page_id = ?
+             ORDER BY z_index ASC, id ASC`,
       )
       .all(pageId) as Array<{
       id: string;
@@ -2337,6 +2425,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       fill_color: string | null;
       stroke_color: string | null;
       font_size_pt: number;
+      font_family: CompositionFrameFontFamily;
+      text_align: CompositionFrameTextAlign;
+      opacity: number;
+      rotation_deg: number;
+      image_fit: CompositionFrameImageFit;
     }>;
 
     return rows.map((r) => ({
@@ -2356,6 +2449,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       fillColor: r.fill_color,
       strokeColor: r.stroke_color,
       fontSizePt: r.font_size_pt,
+      fontFamily: r.font_family ?? 'serif',
+      textAlign: r.text_align ?? 'left',
+      opacity: typeof r.opacity === 'number' ? r.opacity : 1,
+      rotationDeg: typeof r.rotation_deg === 'number' ? r.rotation_deg : 0,
+      imageFit: r.image_fit ?? 'cover',
     }));
   }
 
@@ -2557,6 +2655,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       fillColor: string | null;
       strokeColor: string | null;
       fontSizePt: number;
+      fontFamily: CompositionFrameFontFamily;
+      textAlign: CompositionFrameTextAlign;
+      opacity: number;
+      rotationDeg: number;
+      imageFit: CompositionFrameImageFit;
     }>;
     nowIso: string;
   }): CompositionPage {
@@ -2570,8 +2673,8 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     try {
       this.db.prepare('DELETE FROM composition_frames WHERE page_id = ?').run(input.pageId);
       const insertFrame = this.db.prepare(
-        `INSERT INTO composition_frames (id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO composition_frames (id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const frame of input.frames) {
         insertFrame.run(
@@ -2591,6 +2694,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           frame.fillColor,
           frame.strokeColor,
           frame.fontSizePt,
+          frame.fontFamily,
+          frame.textAlign,
+          frame.opacity,
+          frame.rotationDeg,
+          frame.imageFit,
         );
       }
       this.db
@@ -2603,6 +2711,43 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     }
 
     return this.getCompositionPage(input.pageId)!;
+  }
+
+  listCustomCompositionMasters(): CompositionMasterPage[] {
+    const raw = this.getProjectMeta()['composition_masters'];
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out: CompositionMasterPage[] = [];
+      for (const item of parsed) {
+        const res = CompositionMasterPageSchema.safeParse(item);
+        if (res.success) {
+          out.push(res.data);
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  saveCustomCompositionMaster(master: CompositionMasterPage): CompositionMasterPage {
+    this.assertWritable();
+    const validated = CompositionMasterPageSchema.parse({ ...master, builtIn: false });
+    const existing = this.listCustomCompositionMasters();
+    const next = [...existing.filter((m) => m.id !== validated.id), validated];
+    this.setProjectMeta('composition_masters', JSON.stringify(next));
+    return validated;
+  }
+
+  deleteCustomCompositionMaster(masterId: string): boolean {
+    this.assertWritable();
+    const existing = this.listCustomCompositionMasters();
+    const next = existing.filter((m) => m.id !== masterId);
+    if (next.length === existing.length) return false;
+    this.setProjectMeta('composition_masters', JSON.stringify(next));
+    return true;
   }
 
   checkIntegrity(): { ok: boolean; details: string[] } {

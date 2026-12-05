@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type {
+  AssetRecord,
   DocumentContentResult,
   DocumentSummary,
   EditionProfile,
@@ -11,7 +12,7 @@ import type {
   TrimSizePreset,
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
-import { sanitizeLinkHref } from '@ucs/domain';
+import { extractOutline, sanitizeLinkHref } from '@ucs/domain';
 import { BookOpen, Smartphone, Tablet } from 'lucide-react';
 import { invokeCommand } from '../ipc-client.js';
 
@@ -34,6 +35,7 @@ function renderPreviewNode(
   node: ManuscriptNode,
   key: string,
   assetDataUrls: Record<string, string>,
+  sceneBreakOrnament: 'asterism' | 'fleuron' | 'rule' | 'dots' = 'asterism',
 ): React.ReactNode {
   switch (node.type) {
     case 'text': {
@@ -65,12 +67,24 @@ function renderPreviewNode(
     }
     case 'hardBreak':
       return <br key={key} />;
-    case 'horizontalRule':
-      return <hr key={key} />;
+    case 'horizontalRule': {
+      if (sceneBreakOrnament === 'rule') return <hr key={key} className="ucs-preview-scene-rule" />;
+      const glyph =
+        sceneBreakOrnament === 'fleuron' ? '❦' : sceneBreakOrnament === 'dots' ? '• • •' : '⁂';
+      return (
+        <div
+          key={key}
+          role="separator"
+          style={{ textAlign: 'center', margin: '18px 0', letterSpacing: '0.2em', opacity: 0.75 }}
+        >
+          {glyph}
+        </div>
+      );
+    }
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.['level'] ?? 1)));
       const children = (node.content ?? []).map((c, i) =>
-        renderPreviewNode(c, `${key}-${i}`, assetDataUrls),
+        renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
       );
       if (level === 1) return <h1 key={key}>{children}</h1>;
       if (level === 2) return <h2 key={key}>{children}</h2>;
@@ -80,31 +94,41 @@ function renderPreviewNode(
     case 'paragraph':
       return (
         <p key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </p>
       );
     case 'blockquote':
       return (
         <blockquote key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </blockquote>
       );
     case 'bulletList':
       return (
         <ul key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </ul>
       );
     case 'orderedList':
       return (
         <ol key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </ol>
       );
     case 'listItem':
       return (
         <li key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </li>
       );
     case 'codeBlock':
@@ -117,26 +141,34 @@ function renderPreviewNode(
       return (
         <table key={key}>
           <tbody>
-            {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+            {(node.content ?? []).map((c, i) =>
+              renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+            )}
           </tbody>
         </table>
       );
     case 'tableRow':
       return (
         <tr key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </tr>
       );
     case 'tableHeader':
       return (
         <th key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </th>
       );
     case 'tableCell':
       return (
         <td key={key}>
-          {(node.content ?? []).map((c, i) => renderPreviewNode(c, `${key}-${i}`, assetDataUrls))}
+          {(node.content ?? []).map((c, i) =>
+            renderPreviewNode(c, `${key}-${i}`, assetDataUrls, sceneBreakOrnament),
+          )}
         </td>
       );
     case 'image': {
@@ -163,6 +195,8 @@ export function PublishStudioView({
   readOnly,
 }: PublishStudioViewProps): React.ReactElement {
   const [profiles, setProfiles] = useState<EditionProfile[]>([]);
+  const [imageAssets, setImageAssets] = useState<AssetRecord[]>([]);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState(documents[0]?.id ?? '');
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [jobs, setJobs] = useState<ExportJobRecord[]>([]);
@@ -175,6 +209,11 @@ export function PublishStudioView({
     'print',
   );
   const [bookStyle, setBookStyle] = useState<'classic' | 'modern' | 'editorial'>('classic');
+  const [dropCaps, setDropCaps] = useState(true);
+  const [sceneBreakOrnament, setSceneBreakOrnament] = useState<
+    'asterism' | 'fleuron' | 'rule' | 'dots'
+  >('asterism');
+  const [compileAll, setCompileAll] = useState(documents.length > 1);
   const [zoom, setZoom] = useState<'75' | '100' | '115'>('100');
   const [status, setStatus] = useState<{
     tone: 'success' | 'warning' | 'danger';
@@ -192,22 +231,25 @@ export function PublishStudioView({
   const [includeToc, setIncludeToc] = useState(true);
   const [runningHeader, setRunningHeader] = useState(true);
   const [pageNumbers, setPageNumbers] = useState(true);
+  const [coverAssetId, setCoverAssetId] = useState<string>('');
 
   const loadData = useCallback(async () => {
     try {
-      const [profileList, jobList] = await Promise.all([
+      const [profileList, jobList, assetList] = await Promise.all([
         invokeCommand('edition.list', { projectId }),
         invokeCommand('publish.listJobs', { projectId }),
+        invokeCommand('asset.list', { projectId }),
       ]);
       setProfiles(profileList);
       setJobs(jobList);
-      if (profileList.length > 0 && !profileList.some((p) => p.id === selectedProfileId)) {
-        setSelectedProfileId(profileList[0]!.id);
-      }
+      setImageAssets(assetList.filter((a) => a.mimeType.startsWith('image/')));
+      setSelectedProfileId((prev) =>
+        prev && profileList.some((p) => p.id === prev) ? prev : (profileList[0]?.id ?? ''),
+      );
     } catch {
       // ignore initial error
     }
-  }, [projectId, selectedProfileId]);
+  }, [projectId]);
 
   useEffect(() => {
     void loadData();
@@ -232,7 +274,53 @@ export function PublishStudioView({
     setIncludeToc(activeProfile.config.includeToc);
     setRunningHeader(activeProfile.config.runningHeader);
     setPageNumbers(activeProfile.config.pageNumbers);
+    setBookStyle(activeProfile.config.bookStyle ?? 'classic');
+    setDropCaps(activeProfile.config.dropCaps ?? true);
+    setSceneBreakOrnament(activeProfile.config.sceneBreakOrnament ?? 'asterism');
+    setCoverAssetId(activeProfile.config.coverAssetId ?? '');
   }, [activeProfile]);
+
+  const effectiveCoverAssetId = coverAssetId || manifest.coverAssetId || null;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveCoverAssetId) {
+      setCoverPreviewUrl(null);
+      return;
+    }
+    void invokeCommand('asset.readDataUrl', { projectId, assetId: effectiveCoverAssetId })
+      .then((res) => {
+        if (!cancelled) setCoverPreviewUrl(res.dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setCoverPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, effectiveCoverAssetId]);
+
+  const persistStyle = async (patch: {
+    bookStyle?: 'classic' | 'modern' | 'editorial';
+    dropCaps?: boolean;
+    sceneBreakOrnament?: 'asterism' | 'fleuron' | 'rule' | 'dots';
+    coverAssetId?: string | null;
+  }) => {
+    if (!activeProfile || readOnly) return;
+    try {
+      await invokeCommand('edition.update', {
+        projectId,
+        profileId: activeProfile.id,
+        config: patch,
+      });
+      await loadData();
+    } catch (err) {
+      setStatus({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to save book style.',
+      });
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -253,6 +341,10 @@ export function PublishStudioView({
           includeToc,
           runningHeader,
           pageNumbers,
+          bookStyle,
+          dropCaps,
+          sceneBreakOrnament,
+          coverAssetId: coverAssetId || null,
         },
       });
       await loadData();
@@ -316,6 +408,7 @@ export function PublishStudioView({
         projectId,
         documentId: selectedDocId,
         editionProfileId: selectedProfileId,
+        compileAllDocuments: compileAll,
       });
       setPreflight(report);
     } catch (err) {
@@ -333,17 +426,34 @@ export function PublishStudioView({
     setBusy(true);
     setStatus(null);
     try {
-      const [previewRes, contentRes] = await Promise.all([
+      const docIdsToShow = compileAll ? documents.map((d) => d.id) : [selectedDocId];
+      const [previewRes, ...contentResults] = await Promise.all([
         invokeCommand('publish.preview', {
           projectId,
           documentId: selectedDocId,
           editionProfileId: selectedProfileId,
+          compileAllDocuments: compileAll,
         }),
-        invokeCommand('document.getContent', {
-          projectId,
-          documentId: selectedDocId,
-        }),
+        ...docIdsToShow.map((documentId) =>
+          invokeCommand('document.getContent', { projectId, documentId }),
+        ),
       ]);
+      const firstContent = contentResults[0]!;
+      const compiledDocument =
+        contentResults.length > 1
+          ? {
+              ...firstContent.document,
+              content: contentResults.flatMap((r) => r.document.content),
+            }
+          : firstContent.document;
+      const contentRes: DocumentContentResult =
+        contentResults.length > 1
+          ? {
+              ...firstContent,
+              document: compiledDocument,
+              outline: extractOutline(compiledDocument),
+            }
+          : firstContent;
       const dataUrlMap: Record<string, string> = {};
       const assets = await invokeCommand('asset.list', { projectId });
       for (const a of assets) {
@@ -385,6 +495,7 @@ export function PublishStudioView({
         projectId,
         documentId: selectedDocId,
         editionProfileId: selectedProfileId,
+        compileAllDocuments: compileAll,
       });
       await loadData();
       setStatus({
@@ -407,7 +518,7 @@ export function PublishStudioView({
         <h1 className="studio-hero__title">Edition Composition & Publishing Studio</h1>
         <p className="studio-hero__lead">
           Configure print & ebook edition profiles, run preflight validation, preview paginated book
-          sheets, and export validated PDF and EPUB 3 from frozen revision snapshots.
+          sheets, and export validated PDF and EPUB 3 with automatic revision snapshots.
         </p>
       </div>
 
@@ -596,6 +707,89 @@ export function PublishStudioView({
                   </label>
                 </div>
 
+                <div className="studio-row" style={{ flexWrap: 'wrap' }}>
+                  <label className="studio-row" style={{ gap: '6px' }}>
+                    <input
+                      type="checkbox"
+                      checked={dropCaps}
+                      disabled={readOnly}
+                      onChange={(e) => setDropCaps(e.target.checked)}
+                      data-testid="publish-dropcaps-check"
+                    />
+                    <span>Drop Caps</span>
+                  </label>
+                  <label className="studio-row" style={{ gap: '6px' }}>
+                    <span>Scene Break</span>
+                    <select
+                      className="ucs-select"
+                      value={sceneBreakOrnament}
+                      disabled={readOnly}
+                      onChange={(e) =>
+                        setSceneBreakOrnament(
+                          e.target.value as 'asterism' | 'fleuron' | 'rule' | 'dots',
+                        )
+                      }
+                      data-testid="publish-ornament-select"
+                    >
+                      <option value="asterism">⁂ Asterism</option>
+                      <option value="fleuron">❦ Fleuron</option>
+                      <option value="rule">— Rule</option>
+                      <option value="dots">• • • Dots</option>
+                    </select>
+                  </label>
+                  <label className="studio-row" style={{ gap: '6px' }}>
+                    <span>Cover Artwork</span>
+                    <select
+                      className="ucs-select"
+                      value={coverAssetId}
+                      disabled={readOnly}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setCoverAssetId(next);
+                        void persistStyle({ coverAssetId: next || null });
+                      }}
+                      data-testid="publish-cover-select"
+                    >
+                      <option value="">
+                        {manifest.coverAssetId
+                          ? 'Use Project Default Cover'
+                          : 'None (Typography Cover)'}
+                      </option>
+                      {imageAssets.map((asset) => (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.originalName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {coverPreviewUrl ? (
+                    <img
+                      src={coverPreviewUrl}
+                      alt="Selected cover preview"
+                      data-testid="publish-cover-thumb"
+                      style={{
+                        width: '28px',
+                        height: '40px',
+                        objectFit: 'cover',
+                        borderRadius: '3px',
+                        border: '1px solid var(--ucs-color-border)',
+                      }}
+                    />
+                  ) : null}
+                  <label className="studio-row" style={{ gap: '6px' }}>
+                    <input
+                      type="checkbox"
+                      checked={compileAll}
+                      onChange={(e) => setCompileAll(e.target.checked)}
+                      data-testid="publish-compile-all-check"
+                    />
+                    <span>
+                      Compile whole book ({documents.length}{' '}
+                      {documents.length === 1 ? 'document' : 'documents'})
+                    </span>
+                  </label>
+                </div>
+
                 <div className="studio-row">
                   {!readOnly ? (
                     <Button type="submit" disabled={busy}>
@@ -739,9 +933,11 @@ export function PublishStudioView({
                     aria-label="Book Style Preset"
                     className="ucs-select"
                     value={bookStyle}
-                    onChange={(e) =>
-                      setBookStyle(e.target.value as 'classic' | 'modern' | 'editorial')
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value as 'classic' | 'modern' | 'editorial';
+                      setBookStyle(next);
+                      void persistStyle({ bookStyle: next });
+                    }}
                     data-testid="publish-style-select"
                   >
                     <option value="classic">Style: Classic Literary</option>
@@ -794,10 +990,32 @@ export function PublishStudioView({
                       data-testid="publish-device-frame"
                     >
                       <div
-                        className={`ucs-preview-sheet ucs-preview-sheet--${activeProfile.config.fontFamily} ucs-preview-sheet--zoom-${zoom}`}
+                        className={`ucs-preview-sheet ucs-preview-sheet--${activeProfile.config.fontFamily} ucs-preview-sheet--zoom-${zoom} ${dropCaps ? 'ucs-preview-sheet--dropcaps' : ''}`}
                       >
                         {activeProfile.config.runningHeader ? (
                           <div className="ucs-preview-running-header">{manifest.title}</div>
+                        ) : null}
+
+                        {safePageIdx === 0 && coverPreviewUrl ? (
+                          <div
+                            style={{
+                              textAlign: 'center',
+                              marginBottom: '24px',
+                              paddingBottom: '20px',
+                              borderBottom: '1px dashed var(--ucs-color-border-strong)',
+                            }}
+                          >
+                            <img
+                              src={coverPreviewUrl}
+                              alt={`${manifest.title} Cover`}
+                              style={{
+                                maxWidth: '240px',
+                                maxHeight: '340px',
+                                borderRadius: '4px',
+                                boxShadow: 'var(--ucs-shadow-md)',
+                              }}
+                            />
+                          </div>
                         ) : null}
 
                         {safePageIdx === 0 && activeProfile.config.includeTitlePage ? (
@@ -828,7 +1046,12 @@ export function PublishStudioView({
 
                         <div className="ucs-preview-body">
                           {visibleNodes.map((node, idx) =>
-                            renderPreviewNode(node, `blk-${safePageIdx}-${idx}`, previewAssets),
+                            renderPreviewNode(
+                              node,
+                              `blk-${safePageIdx}-${idx}`,
+                              previewAssets,
+                              sceneBreakOrnament,
+                            ),
                           )}
                         </div>
 

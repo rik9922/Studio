@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, session } from 'electron';
 import {
   CommandDispatcher,
   NodeEnvironmentProbe,
@@ -12,6 +13,7 @@ import {
   APP_VERSION,
   IPC_CHANNEL_COMMAND,
   IPC_CHANNEL_EVENT,
+  IPC_SCHEMA_VERSION,
   type DomainEvent,
   type PickDirectoryResult,
   type PickFileResult,
@@ -184,6 +186,104 @@ function broadcastEvent(event: DomainEvent): void {
   }
 }
 
+function emitMenuAction(action: string): void {
+  const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  if (!target || target.isDestroyed()) return;
+  const event: DomainEvent = {
+    eventId: crypto.randomUUID(),
+    type: 'MenuAction',
+    aggregateId: 'desktop-shell',
+    aggregateRevision: 0,
+    timestamp: new Date().toISOString(),
+    schemaVersion: IPC_SCHEMA_VERSION,
+    correlationId: `menu-${action}`,
+    payload: { action },
+  };
+  target.webContents.send(IPC_CHANNEL_EVENT, event);
+}
+
+interface PersistedWindowBounds {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  isMaximized?: boolean;
+}
+
+function loadPersistedWindowBounds(statePath: string): PersistedWindowBounds {
+  const fallback: PersistedWindowBounds = { width: 1360, height: 860 };
+  try {
+    if (!fs.existsSync(statePath)) return fallback;
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Partial<PersistedWindowBounds>;
+    const width =
+      typeof raw.width === 'number' && Number.isFinite(raw.width)
+        ? Math.max(920, Math.min(3840, Math.round(raw.width)))
+        : fallback.width;
+    const height =
+      typeof raw.height === 'number' && Number.isFinite(raw.height)
+        ? Math.max(620, Math.min(2400, Math.round(raw.height)))
+        : fallback.height;
+
+    const result: PersistedWindowBounds = {
+      width,
+      height,
+      isMaximized: Boolean(raw.isMaximized),
+    };
+
+    if (
+      typeof raw.x === 'number' &&
+      typeof raw.y === 'number' &&
+      Number.isFinite(raw.x) &&
+      Number.isFinite(raw.y)
+    ) {
+      const displays = screen.getAllDisplays();
+      const visible = displays.some((d) => {
+        const b = d.workArea;
+        return (
+          raw.x! + width > b.x + 80 &&
+          raw.x! < b.x + b.width - 80 &&
+          raw.y! + height > b.y + 80 &&
+          raw.y! < b.y + b.height - 80
+        );
+      });
+      if (visible) {
+        result.x = Math.round(raw.x);
+        result.y = Math.round(raw.y);
+      }
+    }
+    return result;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePersistedWindowBounds(statePath: string, win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const payload: PersistedWindowBounds = {
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      isMaximized,
+    };
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // Non-fatal window bounds persistence failure
+  }
+}
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '..', '..', 'resources', 'icon.png'),
+    path.join(process.resourcesPath ?? '', 'icon.png'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
 function installApplicationMenu(): void {
   const isMac = process.platform === 'darwin';
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -193,6 +293,12 @@ function installApplicationMenu(): void {
             label: APP_NAME,
             submenu: [
               { role: 'about' as const },
+              { type: 'separator' as const },
+              {
+                label: 'Preferences…',
+                accelerator: 'CmdOrCtrl+,',
+                click: () => emitMenuAction('preferences'),
+              },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
@@ -205,7 +311,36 @@ function installApplicationMenu(): void {
       : []),
     {
       label: 'File',
-      submenu: [isMac ? { role: 'close' as const } : { role: 'quit' as const }],
+      submenu: [
+        {
+          label: 'New Project…',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => emitMenuAction('new-project'),
+        },
+        {
+          label: 'New Document…',
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => emitMenuAction('new-document'),
+        },
+        { type: 'separator' as const },
+        {
+          label: 'Close Tab',
+          accelerator: 'CmdOrCtrl+W',
+          click: () => emitMenuAction('close-tab'),
+        },
+        ...(isMac
+          ? []
+          : [
+              { type: 'separator' as const },
+              {
+                label: 'Preferences…',
+                accelerator: 'CmdOrCtrl+,',
+                click: () => emitMenuAction('preferences'),
+              },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ]),
+      ],
     },
     {
       label: 'Edit',
@@ -217,11 +352,55 @@ function installApplicationMenu(): void {
         { role: 'copy' as const },
         { role: 'paste' as const },
         { role: 'selectAll' as const },
+        { type: 'separator' as const },
+        {
+          label: 'Find & Replace…',
+          accelerator: 'CmdOrCtrl+F',
+          click: () => emitMenuAction('find'),
+        },
+      ],
+    },
+    {
+      label: 'Format',
+      submenu: [
+        { label: 'Bold', click: () => emitMenuAction('format-bold') },
+        { label: 'Italic', click: () => emitMenuAction('format-italic') },
+        { label: 'Inline Code', click: () => emitMenuAction('format-code') },
+        { type: 'separator' as const },
+        { label: 'Heading 1', click: () => emitMenuAction('format-h1') },
+        { label: 'Heading 2', click: () => emitMenuAction('format-h2') },
+        { label: 'Paragraph', click: () => emitMenuAction('format-paragraph') },
+        { type: 'separator' as const },
+        { label: 'Bullet List', click: () => emitMenuAction('format-bullet') },
+        { label: 'Numbered List', click: () => emitMenuAction('format-ordered') },
+        { label: 'Blockquote', click: () => emitMenuAction('format-quote') },
       ],
     },
     {
       label: 'View',
       submenu: [
+        {
+          label: 'Command Search…',
+          accelerator: 'CmdOrCtrl+K',
+          click: () => emitMenuAction('command-palette'),
+        },
+        { type: 'separator' as const },
+        {
+          label: 'Toggle Navigator',
+          accelerator: 'CmdOrCtrl+Alt+B',
+          click: () => emitMenuAction('toggle-left'),
+        },
+        {
+          label: 'Toggle Inspector',
+          accelerator: 'CmdOrCtrl+Alt+I',
+          click: () => emitMenuAction('toggle-right'),
+        },
+        {
+          label: 'Toggle Focus Mode',
+          accelerator: 'CmdOrCtrl+Shift+F',
+          click: () => emitMenuAction('toggle-focus'),
+        },
+        { type: 'separator' as const },
         { role: 'resetZoom' as const },
         { role: 'zoomIn' as const },
         { role: 'zoomOut' as const },
@@ -232,6 +411,15 @@ function installApplicationMenu(): void {
     {
       label: 'Window',
       submenu: [{ role: 'minimize' as const }, { role: 'zoom' as const }],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'Interactive Studio Tour',
+          click: () => emitMenuAction('tour'),
+        },
+      ],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -263,17 +451,33 @@ function syncNativeTheme(theme: ThemePreference, highContrast = false): void {
 function createMainWindow(
   initialTheme: ThemePreference = 'light',
   initialHighContrast = false,
+  windowStatePath?: string,
 ): BrowserWindow {
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.cjs');
   const devServerUrl = process.env['UCS_DEV_SERVER_URL'];
   const devOrigin = devServerUrl ? new URL(devServerUrl).origin : undefined;
+  const isMac = process.platform === 'darwin';
+  const savedBounds = windowStatePath
+    ? loadPersistedWindowBounds(windowStatePath)
+    : { width: 1360, height: 860 };
+  const iconPath = resolveAppIconPath();
 
   const win = new BrowserWindow({
-    width: 1320,
-    height: 840,
+    width: savedBounds.width,
+    height: savedBounds.height,
+    ...(typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number'
+      ? { x: savedBounds.x, y: savedBounds.y }
+      : {}),
     minWidth: 920,
     minHeight: 620,
     title: APP_NAME,
+    ...(iconPath ? { icon: iconPath } : {}),
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 15 },
+        }
+      : {}),
     backgroundColor: resolveWindowBackgroundColor(initialTheme, initialHighContrast),
     show: false,
     webPreferences: getHardenedWebPreferences(preloadPath),
@@ -281,7 +485,26 @@ function createMainWindow(
 
   attachWindowSecurityGuards(win, devOrigin);
 
+  if (windowStatePath) {
+    let persistTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSave = () => {
+      if (persistTimer) clearTimeout(persistTimer);
+      persistTimer = setTimeout(() => {
+        savePersistedWindowBounds(windowStatePath, win);
+      }, 250);
+    };
+    win.on('resize', scheduleSave);
+    win.on('move', scheduleSave);
+    win.on('close', () => {
+      if (persistTimer) clearTimeout(persistTimer);
+      savePersistedWindowBounds(windowStatePath, win);
+    });
+  }
+
   win.once('ready-to-show', () => {
+    if (savedBounds.isMaximized) {
+      win.maximize();
+    }
     win.show();
   });
 
@@ -397,7 +620,8 @@ async function bootstrap(): Promise<void> {
   });
 
   installApplicationMenu();
-  mainWindow = createMainWindow(prefs.theme, prefs.highContrast);
+  const windowStatePath = path.join(dirs.userDataDir, 'workspace', 'window-state.json');
+  mainWindow = createMainWindow(prefs.theme, prefs.highContrast, windowStatePath);
   logger.info('app.ready', { appVersion: APP_VERSION, platform: process.platform });
 }
 
@@ -407,9 +631,12 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       const currentPrefs = workspaceRepo?.getPreferences();
+      const dirs = resolveDataDirectories();
+      const windowStatePath = path.join(dirs.userDataDir, 'workspace', 'window-state.json');
       mainWindow = createMainWindow(
         currentPrefs?.theme ?? 'light',
         currentPrefs?.highContrast ?? false,
+        windowStatePath,
       );
     }
   });

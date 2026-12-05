@@ -18,7 +18,7 @@ const PROJECT_TYPE_OPTIONS: Array<{ value: ProjectType; label: string; hint: str
   {
     value: 'research',
     label: 'Research Work',
-    hint: 'Structured writing with future source/citation support',
+    hint: 'Structured writing with integrated research & citations',
   },
   { value: 'magazine', label: 'Magazine / Issue', hint: 'Multi-section editorial issue structure' },
   {
@@ -133,7 +133,7 @@ export function NewProjectDialog(): React.ReactElement | null {
     >
       <form onSubmit={handleSubmit} className="studio-stack">
         <p className="studio-card__subtitle" style={{ marginBottom: 0 }}>
-          All project intents use the same portable package format and SQLite database schema.
+          All project types use the same portable, offline-first project package format.
         </p>
 
         <div className="ucs-field">
@@ -267,8 +267,7 @@ export function NewProjectDialog(): React.ReactElement | null {
             <Button onClick={handleBrowse}>Choose…</Button>
           </div>
           <span className="ucs-field__hint">
-            Created atomically in a temporary staging package, validated, and renamed into this
-            directory.
+            Saved as a self-contained portable project folder inside this directory.
           </span>
         </div>
 

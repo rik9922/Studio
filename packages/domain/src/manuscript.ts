@@ -273,4 +273,7 @@ export const DEFAULT_EDITION_CONFIG: EditionProfileConfig = {
   includeToc: true,
   runningHeader: true,
   pageNumbers: true,
+  bookStyle: 'classic',
+  dropCaps: true,
+  sceneBreakOrnament: 'asterism',
 };

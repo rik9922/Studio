@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AssetRecord,
   CompositionFrame,
+  CompositionFrameFontFamily,
+  CompositionFrameImageFit,
+  CompositionFrameTextAlign,
   CompositionFrameType,
+  CompositionMasterPage,
   CompositionPage,
   CompositionPreflightReport,
 } from '@ucs/contracts';
@@ -10,17 +14,22 @@ import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
 import { computeSmartSnapGuides, snapMmToGrid, type SmartSnapGuide } from '@ucs/domain';
 import {
   AlignCenterHorizontal,
-  AlignStartHorizontal,
   AlignEndHorizontal,
+  AlignStartHorizontal,
   AlignStartVertical,
+  BookmarkPlus,
   Copy,
   FileDown,
+  Hand,
   Layers,
+  Maximize2,
   Plus,
   Redo2,
   ShieldCheck,
   Trash2,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { invokeCommand } from '../ipc-client.js';
 
@@ -33,6 +42,18 @@ type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 const MM_TO_PX = 2.6;
 const GRID_STEP_MM = 5;
+
+function fontFamilyCss(family: CompositionFrameFontFamily | undefined): string {
+  switch (family) {
+    case 'sans':
+      return "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    case 'mono':
+      return "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
+    case 'serif':
+    default:
+      return "'Georgia', 'Iowan Old Style', 'Palatino Linotype', serif";
+  }
+}
 
 function createTempFrame(
   pageId: string,
@@ -62,6 +83,11 @@ function createTempFrame(
       fillColor: '#E5E7EB',
       strokeColor: '#4B5563',
       fontSizePt: 11,
+      fontFamily: 'sans',
+      textAlign: 'left',
+      opacity: 1,
+      rotationDeg: 0,
+      imageFit: 'cover',
     };
   }
 
@@ -83,6 +109,11 @@ function createTempFrame(
       fillColor: '#F3E8D2',
       strokeColor: '#C2822A',
       fontSizePt: 11,
+      fontFamily: 'serif',
+      textAlign: 'left',
+      opacity: 1,
+      rotationDeg: 0,
+      imageFit: 'cover',
     };
   }
 
@@ -102,8 +133,13 @@ function createTempFrame(
       textContent: 'Plate 1. Archival frontispiece.',
       assetId: null,
       fillColor: null,
-      strokeColor: '#9CA3AF',
+      strokeColor: null,
       fontSizePt: 9,
+      fontFamily: 'sans',
+      textAlign: 'left',
+      opacity: 1,
+      rotationDeg: 0,
+      imageFit: 'cover',
     };
   }
 
@@ -123,8 +159,13 @@ function createTempFrame(
       'Chapter body frame. Double-click directly on canvas or use the inspector to edit.',
     assetId: null,
     fillColor: null,
-    strokeColor: '#3B82F6',
+    strokeColor: null,
     fontSizePt: 11,
+    fontFamily: 'serif',
+    textAlign: 'left',
+    opacity: 1,
+    rotationDeg: 0,
+    imageFit: 'cover',
   };
 }
 
@@ -144,6 +185,11 @@ export function CompositionStudioView({
   readOnly,
 }: CompositionStudioViewProps): React.ReactElement {
   const [pages, setPages] = useState<CompositionPage[]>([]);
+  const [masterPages, setMasterPages] = useState<CompositionMasterPage[]>([]);
+  const [selectedMasterId, setSelectedMasterId] = useState<string>('master:two-column');
+  const [newMasterName, setNewMasterName] = useState('');
+  const [saveMasterOpen, setSaveMasterOpen] = useState(false);
+
   const [selectedPageId, setSelectedPageId] = useState<string>('');
   const [framesDraft, setFramesDraft] = useState<CompositionFrame[]>([]);
   const [historyPast, setHistoryPast] = useState<CompositionFrame[][]>([]);
@@ -160,26 +206,40 @@ export function CompositionStudioView({
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showGuides, setShowGuides] = useState(true);
   const [spreadView, setSpreadView] = useState(false);
-  const [zoom, setZoom] = useState<0.75 | 1 | 1.25>(1);
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [panToolActive, setPanToolActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{
     tone: 'info' | 'success' | 'danger';
     text: string;
   } | null>(null);
 
-  const dragStateRef = useRef<{
-    mode: 'move' | 'resize';
-    handle?: ResizeHandle;
-    frameId: string;
-    startClientX: number;
-    startClientY: number;
-    originXMm: number;
-    originYMm: number;
-    originWidthMm: number;
-    originHeightMm: number;
-    snapshotBefore: CompositionFrame[];
-    moved: boolean;
-  } | null>(null);
+  const pasteboardRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<
+    | {
+        mode: 'move' | 'resize';
+        handle?: ResizeHandle;
+        frameId: string;
+        startClientX: number;
+        startClientY: number;
+        originXMm: number;
+        originYMm: number;
+        originWidthMm: number;
+        originHeightMm: number;
+        snapshotBefore: CompositionFrame[];
+        moved: boolean;
+      }
+    | {
+        mode: 'pan';
+        startClientX: number;
+        startClientY: number;
+        originPanX: number;
+        originPanY: number;
+      }
+    | null
+  >(null);
 
   const scale = MM_TO_PX * zoom;
   const primarySelectedId = selectedFrameIds[0] ?? null;
@@ -230,12 +290,18 @@ export function CompositionStudioView({
 
   const loadPagesAndAssets = useCallback(async () => {
     try {
-      const [pageList, assetList] = await Promise.all([
+      const [pageList, assetList, masterList] = await Promise.all([
         invokeCommand('composition.listPages', { projectId }),
         invokeCommand('asset.list', { projectId }),
+        invokeCommand('composition.listMasters', { projectId }),
       ]);
       setPages(pageList);
       setAssets(assetList);
+      setMasterPages(masterList);
+      setSelectedMasterId((prev) => {
+        if (prev && masterList.some((m) => m.id === prev)) return prev;
+        return masterList[0]?.id ?? '';
+      });
 
       const urlMap: Record<string, string> = {};
       for (const a of assetList) {
@@ -270,6 +336,21 @@ export function CompositionStudioView({
     () => pages.find((p) => p.id === selectedPageId) ?? null,
     [pages, selectedPageId],
   );
+
+  // Non-passive wheel listener on pasteboard so mouse-wheel / trackpad zoom does not scroll parent container
+  useEffect(() => {
+    const el = pasteboardRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+        e.preventDefault();
+        const delta = -e.deltaY * 0.0015;
+        setZoom((prev) => Math.max(0.4, Math.min(2.4, Math.round((prev + delta) * 100) / 100)));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [activePage?.id]);
 
   const facingPage = useMemo(() => {
     if (!spreadView || !activePage) return null;
@@ -308,7 +389,16 @@ export function CompositionStudioView({
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
-      if (!drag || !activePage) return;
+      if (!drag) return;
+      if (drag.mode === 'pan') {
+        setPan({
+          x: Math.round(drag.originPanX + (e.clientX - drag.startClientX)),
+          y: Math.round(drag.originPanY + (e.clientY - drag.startClientY)),
+        });
+        return;
+      }
+      if (!activePage) return;
+
       const dxMm = (e.clientX - drag.startClientX) / scale;
       const dyMm = (e.clientY - drag.startClientY) / scale;
       if (Math.abs(dxMm) > 0.2 || Math.abs(dyMm) > 0.2) {
@@ -366,7 +456,7 @@ export function CompositionStudioView({
 
     const onPointerUp = () => {
       const drag = dragStateRef.current;
-      if (drag && drag.moved) {
+      if (drag && drag.mode !== 'pan' && drag.moved) {
         setHistoryPast((past) => [...past.slice(-39), drag.snapshotBefore]);
         setHistoryFuture([]);
       }
@@ -415,11 +505,16 @@ export function CompositionStudioView({
     setSelectedFrameIds([]);
   }, [readOnly, selectedFrameIds, commitFramesDraft]);
 
-  // Keyboard shortcuts: Undo/Redo, Duplicate, Delete, Arrow-key Nudge
+  // Keyboard shortcuts: Space pan, Undo/Redo, Duplicate, Delete, Arrow-key Nudge
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName ?? '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space' && !editingTextFrameId) {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -463,11 +558,21 @@ export function CompositionStudioView({
         );
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePressed(false);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, [
     selectedFrameIds,
     readOnly,
+    editingTextFrameId,
     handleUndo,
     handleRedo,
     handleDuplicateSelected,
@@ -543,85 +648,77 @@ export function CompositionStudioView({
     }
   };
 
-  const handleApplyMaster = async (masterName: 'title' | 'two-column' | 'full-bleed') => {
+  const applyMasterToPage = async (masterId: string, applyDimensions = false) => {
     if (readOnly || !activePage) return;
-    let nextFrames: CompositionFrame[];
-    if (masterName === 'title') {
-      nextFrames = [
-        {
-          ...createTempFrame(activePage.id, 'text', 0),
-          xMm: activePage.marginInsideMm,
-          yMm: 45,
-          widthMm: activePage.widthMm - activePage.marginInsideMm - activePage.marginOutsideMm,
-          heightMm: 40,
-          fontSizePt: 22,
-          textContent: 'Book Title & Edition Subtitle',
-        },
-      ];
-    } else if (masterName === 'two-column') {
-      nextFrames = [
-        {
-          ...createTempFrame(activePage.id, 'text', 0),
-          xMm: activePage.marginInsideMm,
-          yMm: activePage.marginTopMm,
-          widthMm: activePage.widthMm - activePage.marginInsideMm - activePage.marginOutsideMm,
-          heightMm: activePage.heightMm - activePage.marginTopMm - activePage.marginBottomMm,
-          columns: 2,
-          fontSizePt: 10.5,
-          textContent: 'Two-column composition spread ready for structured editorial text blocks.',
-        },
-      ];
-    } else {
-      nextFrames = [
-        {
-          ...createTempFrame(activePage.id, 'image', 0),
-          xMm: -activePage.bleedMm,
-          yMm: -activePage.bleedMm,
-          widthMm: activePage.widthMm + activePage.bleedMm * 2,
-          heightMm: activePage.heightMm + activePage.bleedMm * 2,
-          assetId: assets[0]?.id ?? null,
-        },
-      ];
-    }
-
     setBusy(true);
+    setStatusMsg(null);
     try {
-      await invokeCommand('composition.updatePage', {
+      const updated = await invokeCommand('composition.applyMaster', {
         projectId,
         pageId: activePage.id,
-        masterName,
-      });
-      const updated = await invokeCommand('composition.saveFrames', {
-        projectId,
-        pageId: activePage.id,
-        frames: nextFrames.map((f) => ({
-          id: f.id,
-          frameType: f.frameType,
-          xMm: f.xMm,
-          yMm: f.yMm,
-          widthMm: f.widthMm,
-          heightMm: f.heightMm,
-          zIndex: f.zIndex,
-          locked: f.locked,
-          visible: f.visible,
-          columns: f.columns,
-          textContent: f.textContent,
-          assetId: f.assetId,
-          fillColor: f.fillColor,
-          strokeColor: f.strokeColor,
-          fontSizePt: f.fontSizePt,
-        })),
+        masterId,
+        applyDimensions,
       });
       setFramesDraft(updated.frames);
       setHistoryPast([]);
       setHistoryFuture([]);
       setDirty(false);
       await loadPagesAndAssets();
-      setStatusMsg({ tone: 'success', text: `Applied "${masterName}" master layout.` });
+      setStatusMsg({ tone: 'success', text: `Applied "${updated.masterName}" master layout.` });
     } catch (err) {
       setStatusMsg({
         tone: 'danger',
         text: err instanceof Error ? err.message : 'Failed to apply master layout.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveCurrentAsMaster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (readOnly || !activePage || !newMasterName.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      if (dirty) {
+        await handleSaveFrames();
+      }
+      const saved = await invokeCommand('composition.saveMaster', {
+        projectId,
+        sourcePageId: activePage.id,
+        name: newMasterName.trim(),
+      });
+      setNewMasterName('');
+      setSaveMasterOpen(false);
+      await loadPagesAndAssets();
+      setSelectedMasterId(saved.id);
+      setStatusMsg({ tone: 'success', text: `Saved reusable master "${saved.name}".` });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to save master page.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSelectedMaster = async () => {
+    if (readOnly) return;
+    const target = masterPages.find((m) => m.id === selectedMasterId);
+    if (!target || target.builtIn) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await invokeCommand('composition.deleteMaster', { projectId, masterId: target.id });
+      setSelectedMasterId(masterPages.find((m) => m.builtIn)?.id ?? '');
+      await loadPagesAndAssets();
+      setStatusMsg({ tone: 'info', text: `Deleted custom master "${target.name}".` });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to delete custom master.',
       });
     } finally {
       setBusy(false);
@@ -660,6 +757,11 @@ export function CompositionStudioView({
           fillColor: f.fillColor,
           strokeColor: f.strokeColor,
           fontSizePt: f.fontSizePt,
+          fontFamily: f.fontFamily ?? 'serif',
+          textAlign: f.textAlign ?? 'left',
+          opacity: typeof f.opacity === 'number' ? f.opacity : 1,
+          rotationDeg: typeof f.rotationDeg === 'number' ? f.rotationDeg : 0,
+          imageFit: f.imageFit ?? 'cover',
         })),
       });
       setFramesDraft(updated.frames);
@@ -770,14 +872,16 @@ export function CompositionStudioView({
     ));
   };
 
+  const isPanningMode = spacePressed || panToolActive;
+
   return (
     <div className="studio-stack" data-testid="composition-studio-view">
       <div className="studio-row" style={{ justifyContent: 'space-between' }}>
         <div>
           <h1 className="studio-hero__title">Composition Studio</h1>
           <p className="studio-hero__lead">
-            Spatial DTP page canvas with millimeter rulers, 8-handle transforms, smart alignment
-            guides, undo/redo, facing spreads, and composed PDF export.
+            Interactive page layout studio with millimeter rulers, precision guides, reusable master
+            pages, facing spreads, and composed PDF export.
           </p>
         </div>
 
@@ -973,10 +1077,49 @@ export function CompositionStudioView({
             <div className="studio-toolbar__group">
               {!readOnly ? (
                 <>
-                  <Button size="sm" onClick={() => void handleApplyMaster('two-column')}>
+                  <select
+                    aria-label="Master Page Layout"
+                    className="ucs-select"
+                    value={selectedMasterId}
+                    onChange={(e) => setSelectedMasterId(e.target.value)}
+                    data-testid="comp-master-select"
+                  >
+                    {masterPages.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        Master: {m.name} {m.builtIn ? '' : '(Custom)'}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    size="sm"
+                    onClick={() => void applyMasterToPage(selectedMasterId, false)}
+                    disabled={busy}
+                    data-testid="comp-apply-master-btn"
+                  >
                     <Layers size={13} style={{ marginRight: 4 }} />
-                    2-Col
+                    Apply Master
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setSaveMasterOpen((v) => !v)}
+                    title="Save current page as reusable Master Page"
+                    data-testid="comp-toggle-save-master-btn"
+                  >
+                    <BookmarkPlus size={14} />
+                  </Button>
+                  {masterPages.some((m) => m.id === selectedMasterId && !m.builtIn) ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void handleDeleteSelectedMaster()}
+                      disabled={busy}
+                      title="Delete selected custom master"
+                      data-testid="comp-delete-master-btn"
+                    >
+                      × Master
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="danger"
@@ -987,6 +1130,9 @@ export function CompositionStudioView({
                   </Button>
                 </>
               ) : null}
+
+              <span className="studio-toolbar__divider" aria-hidden="true" />
+
               <label className="studio-row" style={{ gap: '4px', fontSize: '0.8125rem' }}>
                 <input
                   type="checkbox"
@@ -1011,16 +1157,55 @@ export function CompositionStudioView({
                 />
                 Guides
               </label>
-              {([0.75, 1, 1.25] as const).map((z) => (
-                <Button
-                  key={z}
-                  size="sm"
-                  variant={zoom === z ? 'primary' : 'ghost'}
-                  onClick={() => setZoom(z)}
-                >
-                  {Math.round(z * 100)}%
-                </Button>
-              ))}
+
+              <span className="studio-toolbar__divider" aria-hidden="true" />
+
+              <Button
+                size="sm"
+                variant={panToolActive ? 'primary' : 'ghost'}
+                onClick={() => setPanToolActive((p) => !p)}
+                title="Pan Pasteboard (or hold Space + Drag)"
+                data-testid="comp-pan-toggle-btn"
+              >
+                <Hand size={13} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+                title="Zoom Out"
+                data-testid="comp-zoom-out-btn"
+              >
+                <ZoomOut size={13} />
+              </Button>
+              <span
+                data-testid="comp-zoom-readout"
+                style={{ fontSize: '0.78rem', minWidth: '40px', textAlign: 'center' }}
+              >
+                {Math.round(zoom * 100)}%
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setZoom((z) => Math.min(2.4, Math.round((z + 0.15) * 100) / 100))}
+                title="Zoom In"
+                data-testid="comp-zoom-in-btn"
+              >
+                <ZoomIn size={13} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                title="Reset Zoom & Pan"
+                data-testid="comp-reset-view-btn"
+              >
+                <Maximize2 size={13} />
+              </Button>
+
               {!readOnly ? (
                 <Button
                   size="sm"
@@ -1035,376 +1220,495 @@ export function CompositionStudioView({
             </div>
           </div>
 
+          {saveMasterOpen && !readOnly ? (
+            <form
+              onSubmit={handleSaveCurrentAsMaster}
+              className="studio-toolbar"
+              data-testid="comp-save-master-form"
+            >
+              <div className="studio-row" style={{ width: '100%' }}>
+                <input
+                  className="ucs-input"
+                  style={{ flex: 1 }}
+                  placeholder="New reusable master name (e.g., Illustrated Opener)…"
+                  value={newMasterName}
+                  onChange={(e) => setNewMasterName(e.target.value)}
+                  data-testid="comp-save-master-name-input"
+                  required
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || !newMasterName.trim()}
+                  data-testid="comp-save-master-submit-btn"
+                >
+                  Save Master
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSaveMasterOpen(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          ) : null}
+
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'minmax(420px, 1fr) 300px',
+              gridTemplateColumns: 'minmax(440px, 1fr) 310px',
               gap: '16px',
               alignItems: 'start',
             }}
           >
-            {/* Hybrid DOM + SVG Spatial Page Canvas w/ Millimeter Rulers & Facing Spread */}
+            {/* Full-Bleed DTP Pasteboard Viewport with Wheel Zoom & Space/Drag Pan */}
             <div
-              className="studio-card"
+              ref={pasteboardRef}
+              className="studio-card comp-pasteboard"
+              data-testid="comp-pasteboard-viewport"
               style={{
-                overflow: 'auto',
-                padding: '20px',
+                overflow: 'hidden',
+                minHeight: '620px',
+                padding: '24px',
                 background: 'var(--ucs-color-surface-subtle)',
                 display: 'flex',
                 justifyContent: 'center',
-                gap: '16px',
+                alignItems: 'flex-start',
+                position: 'relative',
+                cursor: isPanningMode ? 'grab' : 'default',
+              }}
+              onPointerDown={(e) => {
+                if (isPanningMode || e.button === 1) {
+                  e.preventDefault();
+                  dragStateRef.current = {
+                    mode: 'pan',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    originPanX: pan.x,
+                    originPanY: pan.y,
+                  };
+                }
               }}
               onClick={() => {
-                setSelectedFrameIds([]);
-                setEditingTextFrameId(null);
+                if (!isPanningMode) {
+                  setSelectedFrameIds([]);
+                  setEditingTextFrameId(null);
+                }
               }}
             >
-              <div>
-                <div
-                  className="comp-ruler-top"
-                  style={{ width: `${activePage.widthMm * scale}px` }}
-                >
-                  {renderRulerTicks(activePage.widthMm, false)}
-                </div>
-                <div style={{ display: 'flex' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '18px',
+                  transform: `translate(${pan.x}px, ${pan.y}px)`,
+                  transformOrigin: 'top center',
+                  pointerEvents: isPanningMode ? 'none' : 'auto',
+                }}
+              >
+                <div>
                   <div
-                    className="comp-ruler-left"
-                    style={{ height: `${activePage.heightMm * scale}px` }}
+                    className="comp-ruler-top"
+                    style={{ width: `${activePage.widthMm * scale}px` }}
                   >
-                    {renderRulerTicks(activePage.heightMm, true)}
+                    {renderRulerTicks(activePage.widthMm, false)}
                   </div>
+                  <div style={{ display: 'flex' }}>
+                    <div
+                      className="comp-ruler-left"
+                      style={{ height: `${activePage.heightMm * scale}px` }}
+                    >
+                      {renderRulerTicks(activePage.heightMm, true)}
+                    </div>
 
-                  <div
-                    data-testid="comp-canvas-sheet"
-                    style={{
-                      position: 'relative',
-                      width: `${activePage.widthMm * scale}px`,
-                      height: `${activePage.heightMm * scale}px`,
-                      background: '#ffffff',
-                      color: '#111827',
-                      boxShadow: '0 8px 28px rgba(0,0,0,0.18)',
-                      userSelect: 'none',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <svg
-                      width={activePage.widthMm * scale}
-                      height={activePage.heightMm * scale}
+                    <div
+                      data-testid="comp-canvas-sheet"
                       style={{
-                        position: 'absolute',
-                        inset: 0,
-                        pointerEvents: 'none',
-                        zIndex: 999,
+                        position: 'relative',
+                        width: `${activePage.widthMm * scale}px`,
+                        height: `${activePage.heightMm * scale}px`,
+                        background: '#ffffff',
+                        color: '#111827',
+                        boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
+                        userSelect: 'none',
+                        flexShrink: 0,
                       }}
                     >
-                      {showGuides ? (
-                        <>
-                          <defs>
-                            <pattern
-                              id="comp-grid-pattern"
-                              width={GRID_STEP_MM * scale}
-                              height={GRID_STEP_MM * scale}
-                              patternUnits="userSpaceOnUse"
-                            >
-                              <path
-                                d={`M ${GRID_STEP_MM * scale} 0 L 0 0 0 ${GRID_STEP_MM * scale}`}
-                                fill="none"
-                                stroke="rgba(148,163,184,0.22)"
-                                strokeWidth="1"
-                              />
-                            </pattern>
-                          </defs>
-                          <rect width="100%" height="100%" fill="url(#comp-grid-pattern)" />
-                          <rect
-                            x={
-                              (activePage.pageNumber % 2 === 1
-                                ? activePage.marginInsideMm
-                                : activePage.marginOutsideMm) * scale
-                            }
-                            y={activePage.marginTopMm * scale}
-                            width={
-                              Math.max(
-                                10,
-                                activePage.widthMm -
-                                  activePage.marginInsideMm -
-                                  activePage.marginOutsideMm,
-                              ) * scale
-                            }
-                            height={
-                              Math.max(
-                                10,
-                                activePage.heightMm -
-                                  activePage.marginTopMm -
-                                  activePage.marginBottomMm,
-                              ) * scale
-                            }
-                            fill="none"
-                            stroke="#EC4899"
-                            strokeDasharray="4 4"
-                            strokeWidth="1"
-                          />
-                        </>
-                      ) : null}
+                      <svg
+                        width={activePage.widthMm * scale}
+                        height={activePage.heightMm * scale}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          pointerEvents: 'none',
+                          zIndex: 999,
+                        }}
+                      >
+                        {showGuides ? (
+                          <>
+                            <defs>
+                              <pattern
+                                id="comp-grid-pattern"
+                                width={GRID_STEP_MM * scale}
+                                height={GRID_STEP_MM * scale}
+                                patternUnits="userSpaceOnUse"
+                              >
+                                <path
+                                  d={`M ${GRID_STEP_MM * scale} 0 L 0 0 0 ${GRID_STEP_MM * scale}`}
+                                  fill="none"
+                                  stroke="rgba(148,163,184,0.22)"
+                                  strokeWidth="1"
+                                />
+                              </pattern>
+                            </defs>
+                            <rect width="100%" height="100%" fill="url(#comp-grid-pattern)" />
+                            <rect
+                              x={
+                                (activePage.pageNumber % 2 === 1
+                                  ? activePage.marginInsideMm
+                                  : activePage.marginOutsideMm) * scale
+                              }
+                              y={activePage.marginTopMm * scale}
+                              width={
+                                Math.max(
+                                  10,
+                                  activePage.widthMm -
+                                    activePage.marginInsideMm -
+                                    activePage.marginOutsideMm,
+                                ) * scale
+                              }
+                              height={
+                                Math.max(
+                                  10,
+                                  activePage.heightMm -
+                                    activePage.marginTopMm -
+                                    activePage.marginBottomMm,
+                                ) * scale
+                              }
+                              fill="none"
+                              stroke="#EC4899"
+                              strokeDasharray="4 4"
+                              strokeWidth="1"
+                            />
+                          </>
+                        ) : null}
 
-                      {activeGuides.map((g, gi) =>
-                        g.orientation === 'vertical' ? (
-                          <line
-                            key={gi}
-                            x1={g.positionMm * scale}
-                            y1={0}
-                            x2={g.positionMm * scale}
-                            y2={activePage.heightMm * scale}
-                            stroke="#E8A33D"
-                            strokeWidth="1.5"
-                            strokeDasharray="3 3"
-                          />
-                        ) : (
-                          <line
-                            key={gi}
-                            x1={0}
-                            y1={g.positionMm * scale}
-                            x2={activePage.widthMm * scale}
-                            y2={g.positionMm * scale}
-                            stroke="#E8A33D"
-                            strokeWidth="1.5"
-                            strokeDasharray="3 3"
-                          />
-                        ),
-                      )}
-                    </svg>
+                        {activeGuides.map((g, gi) =>
+                          g.orientation === 'vertical' ? (
+                            <line
+                              key={gi}
+                              x1={g.positionMm * scale}
+                              y1={0}
+                              x2={g.positionMm * scale}
+                              y2={activePage.heightMm * scale}
+                              stroke="#E8A33D"
+                              strokeWidth="1.5"
+                              strokeDasharray="3 3"
+                            />
+                          ) : (
+                            <line
+                              key={gi}
+                              x1={0}
+                              y1={g.positionMm * scale}
+                              x2={activePage.widthMm * scale}
+                              y2={g.positionMm * scale}
+                              stroke="#E8A33D"
+                              strokeWidth="1.5"
+                              strokeDasharray="3 3"
+                            />
+                          ),
+                        )}
+                      </svg>
 
-                    {framesDraft.map((frame, idx) => {
-                      if (!frame.visible) return null;
-                      const isSelected = selectedFrameIds.includes(frame.id);
-                      const isPrimary = frame.id === primarySelectedId;
-                      const isEditingText = editingTextFrameId === frame.id;
-                      const assetUrl = frame.assetId ? assetUrls[frame.assetId] : undefined;
-                      return (
-                        <div
-                          key={frame.id}
-                          data-testid={`comp-frame-${idx}`}
-                          onClick={(e) => e.stopPropagation()}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            if (
-                              !readOnly &&
-                              !frame.locked &&
-                              (frame.frameType === 'text' || frame.frameType === 'caption')
-                            ) {
-                              setEditingTextFrameId(frame.id);
-                            }
-                          }}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            if (e.shiftKey) {
-                              setSelectedFrameIds((prev) =>
-                                prev.includes(frame.id)
-                                  ? prev.filter((id) => id !== frame.id)
-                                  : [frame.id, ...prev],
-                              );
-                              return;
-                            }
-                            setSelectedFrameIds([frame.id]);
-                            if (editingTextFrameId && editingTextFrameId !== frame.id) {
-                              setEditingTextFrameId(null);
-                            }
-                            if (readOnly || frame.locked || isEditingText) return;
-                            dragStateRef.current = {
-                              mode: 'move',
-                              frameId: frame.id,
-                              startClientX: e.clientX,
-                              startClientY: e.clientY,
-                              originXMm: frame.xMm,
-                              originYMm: frame.yMm,
-                              originWidthMm: frame.widthMm,
-                              originHeightMm: frame.heightMm,
-                              snapshotBefore: framesDraft,
-                              moved: false,
-                            };
-                          }}
-                          style={{
-                            position: 'absolute',
-                            left: `${frame.xMm * scale}px`,
-                            top: `${frame.yMm * scale}px`,
-                            width: `${frame.widthMm * scale}px`,
-                            height: `${frame.heightMm * scale}px`,
-                            zIndex: frame.zIndex + 2,
-                            border: isSelected
-                              ? '2px solid #E8A33D'
-                              : `1px solid ${frame.strokeColor ?? '#64748B'}`,
-                            background: frame.fillColor ?? 'rgba(255,255,255,0.85)',
-                            padding: '4px',
-                            boxSizing: 'border-box',
-                            overflow: isSelected ? 'visible' : 'hidden',
-                            cursor: readOnly || frame.locked ? 'default' : 'move',
-                          }}
-                        >
-                          {frame.frameType === 'image' ? (
-                            assetUrl ? (
-                              <img
-                                src={assetUrl}
-                                alt=""
-                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                                draggable={false}
+                      {framesDraft.map((frame, idx) => {
+                        if (!frame.visible) return null;
+                        const isSelected = selectedFrameIds.includes(frame.id);
+                        const isPrimary = frame.id === primarySelectedId;
+                        const isEditingText = editingTextFrameId === frame.id;
+                        const assetUrl = frame.assetId ? assetUrls[frame.assetId] : undefined;
+                        const opacity = typeof frame.opacity === 'number' ? frame.opacity : 1;
+                        const rotationDeg =
+                          typeof frame.rotationDeg === 'number' ? frame.rotationDeg : 0;
+                        const defaultGuideBorder = showGuides
+                          ? '1px dashed rgba(148,163,184,0.65)'
+                          : 'none';
+                        return (
+                          <div
+                            key={frame.id}
+                            data-testid={`comp-frame-${idx}`}
+                            onClick={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (
+                                !readOnly &&
+                                !frame.locked &&
+                                (frame.frameType === 'text' || frame.frameType === 'caption')
+                              ) {
+                                setEditingTextFrameId(frame.id);
+                              }
+                            }}
+                            onPointerDown={(e) => {
+                              if (isPanningMode) return;
+                              e.stopPropagation();
+                              if (e.shiftKey) {
+                                setSelectedFrameIds((prev) =>
+                                  prev.includes(frame.id)
+                                    ? prev.filter((id) => id !== frame.id)
+                                    : [frame.id, ...prev],
+                                );
+                                return;
+                              }
+                              setSelectedFrameIds([frame.id]);
+                              if (editingTextFrameId && editingTextFrameId !== frame.id) {
+                                setEditingTextFrameId(null);
+                              }
+                              if (readOnly || frame.locked || isEditingText) return;
+                              dragStateRef.current = {
+                                mode: 'move',
+                                frameId: frame.id,
+                                startClientX: e.clientX,
+                                startClientY: e.clientY,
+                                originXMm: frame.xMm,
+                                originYMm: frame.yMm,
+                                originWidthMm: frame.widthMm,
+                                originHeightMm: frame.heightMm,
+                                snapshotBefore: framesDraft,
+                                moved: false,
+                              };
+                            }}
+                            style={{
+                              position: 'absolute',
+                              left: `${frame.xMm * scale}px`,
+                              top: `${frame.yMm * scale}px`,
+                              width: `${frame.widthMm * scale}px`,
+                              height: `${frame.heightMm * scale}px`,
+                              zIndex: frame.zIndex + 2,
+                              opacity,
+                              transform:
+                                rotationDeg !== 0 ? `rotate(${rotationDeg}deg)` : undefined,
+                              transformOrigin: 'center center',
+                              border: isSelected
+                                ? '2px solid #E8A33D'
+                                : frame.strokeColor
+                                  ? `1px solid ${frame.strokeColor}`
+                                  : defaultGuideBorder,
+                              background: frame.fillColor ?? 'rgba(255,255,255,0.85)',
+                              padding:
+                                frame.frameType === 'image' || frame.frameType === 'shape'
+                                  ? '0px'
+                                  : '4px',
+                              boxSizing: 'border-box',
+                              overflow: isSelected ? 'visible' : 'hidden',
+                              cursor: readOnly || frame.locked ? 'default' : 'move',
+                            }}
+                          >
+                            {frame.frameType === 'image' ? (
+                              assetUrl ? (
+                                <img
+                                  src={assetUrl}
+                                  alt=""
+                                  style={{
+                                    width: '100%',
+                                    height: '100%',
+                                    objectFit: frame.imageFit ?? 'cover',
+                                    display: 'block',
+                                  }}
+                                  draggable={false}
+                                />
+                              ) : (
+                                <div
+                                  style={{
+                                    width: '100%',
+                                    height: '100%',
+                                    display: 'grid',
+                                    placeItems: 'center',
+                                    fontSize: '0.75rem',
+                                    color: '#6B7280',
+                                  }}
+                                >
+                                  Image Frame
+                                </div>
+                              )
+                            ) : frame.frameType === 'shape' ? null : isEditingText ? (
+                              <textarea
+                                autoFocus
+                                value={frame.textContent ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  commitFramesDraft(
+                                    (prev) =>
+                                      prev.map((f) =>
+                                        f.id === frame.id ? { ...f, textContent: val } : f,
+                                      ),
+                                    false,
+                                  );
+                                }}
+                                onBlur={() => setEditingTextFrameId(null)}
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  border: 'none',
+                                  outline: 'none',
+                                  resize: 'none',
+                                  background: 'transparent',
+                                  fontSize: `${(frame.fontSizePt * zoom * 0.95).toFixed(1)}px`,
+                                  lineHeight: 1.35,
+                                  fontFamily: fontFamilyCss(frame.fontFamily),
+                                  textAlign: frame.textAlign ?? 'left',
+                                }}
                               />
                             ) : (
                               <div
                                 style={{
                                   width: '100%',
                                   height: '100%',
-                                  display: 'grid',
-                                  placeItems: 'center',
-                                  fontSize: '0.75rem',
-                                  color: '#6B7280',
+                                  overflow: 'hidden',
+                                  fontSize: `${(frame.fontSizePt * zoom * 0.95).toFixed(1)}px`,
+                                  lineHeight: 1.35,
+                                  fontFamily: fontFamilyCss(frame.fontFamily),
+                                  textAlign: frame.textAlign ?? 'left',
+                                  columnCount: frame.columns,
+                                  columnGap: '10px',
+                                  whiteSpace: 'pre-wrap',
                                 }}
                               >
-                                Image Frame
+                                {frame.textContent ?? ''}
                               </div>
-                            )
-                          ) : frame.frameType === 'shape' ? null : isEditingText ? (
-                            <textarea
-                              autoFocus
-                              value={frame.textContent ?? ''}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                commitFramesDraft(
-                                  (prev) =>
-                                    prev.map((f) =>
-                                      f.id === frame.id ? { ...f, textContent: val } : f,
-                                    ),
-                                  false,
-                                );
-                              }}
-                              onBlur={() => setEditingTextFrameId(null)}
-                              style={{
-                                width: '100%',
-                                height: '100%',
-                                border: 'none',
-                                outline: 'none',
-                                resize: 'none',
-                                background: 'transparent',
-                                fontSize: `${(frame.fontSizePt * zoom * 0.95).toFixed(1)}px`,
-                                lineHeight: 1.35,
-                                fontFamily: 'inherit',
-                              }}
-                            />
-                          ) : (
-                            <div
-                              style={{
-                                width: '100%',
-                                height: '100%',
-                                overflow: 'hidden',
-                                fontSize: `${(frame.fontSizePt * zoom * 0.95).toFixed(1)}px`,
-                                lineHeight: 1.35,
-                                columnCount: frame.columns,
-                                columnGap: '10px',
-                                whiteSpace: 'pre-wrap',
-                              }}
-                            >
-                              {frame.textContent ?? ''}
-                            </div>
-                          )}
+                            )}
 
-                          {isPrimary && !readOnly && !frame.locked && !isEditingText
-                            ? (Object.keys(HANDLE_STYLES) as ResizeHandle[]).map((handle) => (
-                                <div
-                                  key={handle}
-                                  data-testid={
-                                    handle === 'se'
-                                      ? `comp-resize-${idx}`
-                                      : `comp-handle-${handle}-${idx}`
-                                  }
-                                  onPointerDown={(e) => {
-                                    e.stopPropagation();
-                                    dragStateRef.current = {
-                                      mode: 'resize',
-                                      handle,
-                                      frameId: frame.id,
-                                      startClientX: e.clientX,
-                                      startClientY: e.clientY,
-                                      originXMm: frame.xMm,
-                                      originYMm: frame.yMm,
-                                      originWidthMm: frame.widthMm,
-                                      originHeightMm: frame.heightMm,
-                                      snapshotBefore: framesDraft,
-                                      moved: false,
-                                    };
-                                  }}
-                                  style={{
-                                    position: 'absolute',
-                                    width: '9px',
-                                    height: '9px',
-                                    background: '#ffffff',
-                                    border: '2px solid #E8A33D',
-                                    borderRadius: '2px',
-                                    ...HANDLE_STYLES[handle],
-                                  }}
-                                />
-                              ))
-                            : null}
-                        </div>
-                      );
-                    })}
+                            {isPrimary && !readOnly && !frame.locked && !isEditingText
+                              ? (Object.keys(HANDLE_STYLES) as ResizeHandle[]).map((handle) => (
+                                  <div
+                                    key={handle}
+                                    data-testid={
+                                      handle === 'se'
+                                        ? `comp-resize-${idx}`
+                                        : `comp-handle-${handle}-${idx}`
+                                    }
+                                    onPointerDown={(e) => {
+                                      e.stopPropagation();
+                                      dragStateRef.current = {
+                                        mode: 'resize',
+                                        handle,
+                                        frameId: frame.id,
+                                        startClientX: e.clientX,
+                                        startClientY: e.clientY,
+                                        originXMm: frame.xMm,
+                                        originYMm: frame.yMm,
+                                        originWidthMm: frame.widthMm,
+                                        originHeightMm: frame.heightMm,
+                                        snapshotBefore: framesDraft,
+                                        moved: false,
+                                      };
+                                    }}
+                                    style={{
+                                      position: 'absolute',
+                                      width: '9px',
+                                      height: '9px',
+                                      background: '#ffffff',
+                                      border: '2px solid #E8A33D',
+                                      borderRadius: '2px',
+                                      ...HANDLE_STYLES[handle],
+                                    }}
+                                  />
+                                ))
+                              : null}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {facingPage ? (
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedPageId(facingPage.id);
-                  }}
-                  title="Click to edit facing page"
-                  style={{
-                    marginTop: '18px',
-                    position: 'relative',
-                    width: `${facingPage.widthMm * scale * 0.72}px`,
-                    height: `${facingPage.heightMm * scale * 0.72}px`,
-                    background: '#ffffff',
-                    color: '#111827',
-                    boxShadow: '0 6px 20px rgba(0,0,0,0.14)',
-                    opacity: 0.85,
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                  }}
-                >
+                {facingPage ? (
                   <div
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPageId(facingPage.id);
+                    }}
+                    title="Click to edit facing page"
                     style={{
-                      position: 'absolute',
-                      top: 6,
-                      right: 8,
-                      fontSize: '0.7rem',
-                      color: '#6B7280',
+                      marginTop: '18px',
+                      position: 'relative',
+                      width: `${facingPage.widthMm * scale * 0.72}px`,
+                      height: `${facingPage.heightMm * scale * 0.72}px`,
+                      background: '#ffffff',
+                      color: '#111827',
+                      boxShadow: '0 6px 20px rgba(0,0,0,0.14)',
+                      opacity: 0.88,
+                      cursor: 'pointer',
+                      flexShrink: 0,
                     }}
                   >
-                    Page {facingPage.pageNumber} (Click to Edit)
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 6,
+                        right: 8,
+                        fontSize: '0.7rem',
+                        color: '#6B7280',
+                      }}
+                    >
+                      Page {facingPage.pageNumber} (Click to Edit)
+                    </div>
+                    {facingPage.frames
+                      .filter((f) => f.visible)
+                      .sort((a, b) => a.zIndex - b.zIndex)
+                      .map((ff) => {
+                        const facingAssetUrl = ff.assetId ? assetUrls[ff.assetId] : undefined;
+                        const ffOpacity = typeof ff.opacity === 'number' ? ff.opacity : 1;
+                        const ffRot = typeof ff.rotationDeg === 'number' ? ff.rotationDeg : 0;
+                        return (
+                          <div
+                            key={ff.id}
+                            style={{
+                              position: 'absolute',
+                              left: `${ff.xMm * scale * 0.72}px`,
+                              top: `${ff.yMm * scale * 0.72}px`,
+                              width: `${ff.widthMm * scale * 0.72}px`,
+                              height: `${ff.heightMm * scale * 0.72}px`,
+                              zIndex: ff.zIndex + 1,
+                              opacity: ffOpacity,
+                              transform: ffRot !== 0 ? `rotate(${ffRot}deg)` : undefined,
+                              transformOrigin: 'center center',
+                              background: ff.fillColor ?? undefined,
+                              border: ff.strokeColor
+                                ? `1px solid ${ff.strokeColor}`
+                                : '1px solid #CBD5E1',
+                              fontSize: `${(ff.fontSizePt * zoom * 0.72 * 0.95).toFixed(1)}px`,
+                              lineHeight: 1.35,
+                              fontFamily: fontFamilyCss(ff.fontFamily),
+                              textAlign: ff.textAlign ?? 'left',
+                              columnCount: ff.columns,
+                              columnGap: '7px',
+                              whiteSpace: 'pre-wrap',
+                              overflow: 'hidden',
+                              boxSizing: 'border-box',
+                              padding: ff.frameType === 'image' || ff.frameType === 'shape' ? 0 : 2,
+                            }}
+                          >
+                            {ff.frameType === 'image' && facingAssetUrl ? (
+                              <img
+                                src={facingAssetUrl}
+                                alt=""
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  objectFit: ff.imageFit ?? 'cover',
+                                  display: 'block',
+                                }}
+                                draggable={false}
+                              />
+                            ) : ff.frameType === 'shape' ? null : (
+                              (ff.textContent ?? '')
+                            )}
+                          </div>
+                        );
+                      })}
                   </div>
-                  {facingPage.frames
-                    .filter((f) => f.visible)
-                    .map((ff) => (
-                      <div
-                        key={ff.id}
-                        style={{
-                          position: 'absolute',
-                          left: `${ff.xMm * scale * 0.72}px`,
-                          top: `${ff.yMm * scale * 0.72}px`,
-                          width: `${ff.widthMm * scale * 0.72}px`,
-                          height: `${ff.heightMm * scale * 0.72}px`,
-                          border: '1px solid #CBD5E1',
-                          fontSize: '9px',
-                          overflow: 'hidden',
-                          padding: 2,
-                        }}
-                      >
-                        {ff.textContent ?? ''}
-                      </div>
-                    ))}
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
 
-            {/* Right Sidebar: Layers & Selected Frame Inspector */}
+            {/* Right Sidebar: Layers & Expanded Selected Frame Inspector */}
             <div className="studio-stack" style={{ gap: '12px' }}>
               <div
                 className="studio-card studio-stack"
@@ -1544,30 +1848,200 @@ export function CompositionStudioView({
                     </div>
                   </div>
 
-                  {selectedFrame.frameType === 'image' ? (
+                  <div className="studio-grid-2">
                     <div className="ucs-field">
-                      <label htmlFor="cf-asset" className="ucs-field__label">
-                        Linked Asset
+                      <label htmlFor="cf-opacity" className="ucs-field__label">
+                        Opacity ({Math.round((selectedFrame.opacity ?? 1) * 100)}%)
                       </label>
-                      <select
-                        id="cf-asset"
-                        className="ucs-select"
-                        value={selectedFrame.assetId ?? ''}
+                      <input
+                        id="cf-opacity"
+                        data-testid="comp-inspector-opacity"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedFrame.opacity ?? 1}
                         disabled={readOnly}
-                        onChange={(e) => updateSelectedFrame({ assetId: e.target.value || null })}
-                      >
-                        <option value="">None (placeholder)</option>
-                        {assets.map((asset) => (
-                          <option key={asset.id} value={asset.id}>
-                            {asset.originalName}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(e) =>
+                          updateSelectedFrame({
+                            opacity: Math.max(0, Math.min(1, Number(e.target.value))),
+                          })
+                        }
+                      />
                     </div>
+                    <div className="ucs-field">
+                      <label htmlFor="cf-rot" className="ucs-field__label">
+                        Rotation (°)
+                      </label>
+                      <input
+                        id="cf-rot"
+                        data-testid="comp-inspector-rotation"
+                        type="number"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        className="ucs-input"
+                        value={selectedFrame.rotationDeg ?? 0}
+                        disabled={readOnly}
+                        onChange={(e) =>
+                          updateSelectedFrame({
+                            rotationDeg: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="studio-grid-2">
+                    <div className="ucs-field">
+                      <label htmlFor="cf-fill" className="ucs-field__label">
+                        Fill
+                      </label>
+                      <div className="studio-row" style={{ gap: '4px' }}>
+                        <input
+                          id="cf-fill"
+                          className="ucs-input"
+                          style={{ flex: 1 }}
+                          placeholder="None"
+                          value={selectedFrame.fillColor ?? ''}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateSelectedFrame({ fillColor: e.target.value.trim() || null })
+                          }
+                        />
+                        {selectedFrame.fillColor && !readOnly ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => updateSelectedFrame({ fillColor: null })}
+                          >
+                            ×
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="ucs-field">
+                      <label htmlFor="cf-stroke" className="ucs-field__label">
+                        Border
+                      </label>
+                      <div className="studio-row" style={{ gap: '4px' }}>
+                        <input
+                          id="cf-stroke"
+                          data-testid="comp-inspector-stroke"
+                          className="ucs-input"
+                          style={{ flex: 1 }}
+                          placeholder="None"
+                          value={selectedFrame.strokeColor ?? ''}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateSelectedFrame({ strokeColor: e.target.value.trim() || null })
+                          }
+                        />
+                        {selectedFrame.strokeColor && !readOnly ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => updateSelectedFrame({ strokeColor: null })}
+                          >
+                            ×
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  {selectedFrame.frameType === 'image' ? (
+                    <>
+                      <div className="ucs-field">
+                        <label htmlFor="cf-asset" className="ucs-field__label">
+                          Linked Asset
+                        </label>
+                        <select
+                          id="cf-asset"
+                          className="ucs-select"
+                          value={selectedFrame.assetId ?? ''}
+                          disabled={readOnly}
+                          onChange={(e) => updateSelectedFrame({ assetId: e.target.value || null })}
+                        >
+                          <option value="">None (placeholder)</option>
+                          {assets.map((asset) => (
+                            <option key={asset.id} value={asset.id}>
+                              {asset.originalName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="ucs-field">
+                        <label htmlFor="cf-fit" className="ucs-field__label">
+                          Image Fit
+                        </label>
+                        <select
+                          id="cf-fit"
+                          data-testid="comp-inspector-image-fit"
+                          className="ucs-select"
+                          value={selectedFrame.imageFit ?? 'cover'}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateSelectedFrame({
+                              imageFit: e.target.value as CompositionFrameImageFit,
+                            })
+                          }
+                        >
+                          <option value="cover">Cover (Fill Frame)</option>
+                          <option value="contain">Contain (Show Full Image)</option>
+                          <option value="fill">Stretch to Fill</option>
+                        </select>
+                      </div>
+                    </>
                   ) : null}
 
                   {selectedFrame.frameType === 'text' || selectedFrame.frameType === 'caption' ? (
                     <>
+                      <div className="studio-grid-2">
+                        <div className="ucs-field">
+                          <label htmlFor="cf-font-family" className="ucs-field__label">
+                            Font Family
+                          </label>
+                          <select
+                            id="cf-font-family"
+                            data-testid="comp-inspector-font-family"
+                            className="ucs-select"
+                            value={selectedFrame.fontFamily ?? 'serif'}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateSelectedFrame({
+                                fontFamily: e.target.value as CompositionFrameFontFamily,
+                              })
+                            }
+                          >
+                            <option value="serif">Book Serif</option>
+                            <option value="sans">Clean Sans</option>
+                            <option value="mono">Monospace</option>
+                          </select>
+                        </div>
+                        <div className="ucs-field">
+                          <label htmlFor="cf-text-align" className="ucs-field__label">
+                            Alignment
+                          </label>
+                          <select
+                            id="cf-text-align"
+                            data-testid="comp-inspector-text-align"
+                            className="ucs-select"
+                            value={selectedFrame.textAlign ?? 'left'}
+                            disabled={readOnly}
+                            onChange={(e) =>
+                              updateSelectedFrame({
+                                textAlign: e.target.value as CompositionFrameTextAlign,
+                              })
+                            }
+                          >
+                            <option value="left">Left</option>
+                            <option value="center">Center</option>
+                            <option value="right">Right</option>
+                            <option value="justify">Justify</option>
+                          </select>
+                        </div>
+                      </div>
                       <div className="studio-grid-2">
                         <div className="ucs-field">
                           <label htmlFor="cf-cols" className="ucs-field__label">

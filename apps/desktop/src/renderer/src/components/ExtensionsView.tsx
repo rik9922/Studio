@@ -189,8 +189,8 @@ export function ExtensionsView({ projectId }: { projectId?: string }): React.Rea
       <div>
         <h1 className="studio-hero__title">Extension Manager &amp; Plugin API (v1.0)</h1>
         <p className="studio-hero__lead">
-          Inspect local extension packages, review requested capability permissions, verify SHA-256
-          entry checksums, and enable or uninstall extensions cleanly.
+          Inspect local extension packages, review requested capability permissions, verify package
+          integrity, and enable or uninstall extensions cleanly.
         </p>
       </div>
 
@@ -251,7 +251,7 @@ export function ExtensionsView({ projectId }: { projectId?: string }): React.Rea
               </div>
               {inspection.entrySha256 ? (
                 <span style={{ fontSize: '0.75rem', color: 'var(--ucs-color-text-muted)' }}>
-                  SHA-256: {inspection.entrySha256.slice(0, 16)}…
+                  Checksum: {inspection.entrySha256.slice(0, 16)}…
                 </span>
               ) : null}
             </div>

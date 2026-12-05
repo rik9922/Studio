@@ -1,6 +1,10 @@
 import type {
   AssetRecord,
+  CompositionFrameFontFamily,
+  CompositionFrameImageFit,
+  CompositionFrameTextAlign,
   CompositionFrameType,
+  CompositionMasterPage,
   CompositionPage,
   DiagnosticsSummary,
   DocumentSummary,
@@ -129,8 +133,9 @@ export interface ProjectDatabaseHandle {
   }): DocumentSummary;
   updateDocument(input: {
     documentId: string;
-    title: string;
+    title?: string;
     language?: string;
+    wordGoal?: number;
     nowIso: string;
   }): DocumentSummary;
   deleteDocument(documentId: string): boolean;
@@ -146,7 +151,9 @@ export interface ProjectDatabaseHandle {
     sectionId: string;
     title?: string;
     kind?: SectionKind;
+    synopsis?: string;
     moveDirection?: 'up' | 'down';
+    targetPosition?: number;
     nowIso: string;
   }): SectionSummary[];
   deleteSection(documentId: string, sectionId: string, nowIso: string): boolean;
@@ -402,9 +409,17 @@ export interface ProjectDatabaseHandle {
       fillColor: string | null;
       strokeColor: string | null;
       fontSizePt: number;
+      fontFamily: CompositionFrameFontFamily;
+      textAlign: CompositionFrameTextAlign;
+      opacity: number;
+      rotationDeg: number;
+      imageFit: CompositionFrameImageFit;
     }>;
     nowIso: string;
   }): CompositionPage;
+  listCustomCompositionMasters(): CompositionMasterPage[];
+  saveCustomCompositionMaster(master: CompositionMasterPage): CompositionMasterPage;
+  deleteCustomCompositionMaster(masterId: string): boolean;
 
   checkIntegrity(): { ok: boolean; details: string[] };
   rebindProjectIdentity(newProjectId: string, newTitle: string, nowIso: string): void;

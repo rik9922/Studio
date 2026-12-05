@@ -246,6 +246,95 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
     return defaults;
   }
 
+  private readProjectCardMeta(packagePath: string): {
+    existsOnDisk: boolean;
+    subtitle?: string;
+    author?: string;
+    coverDataUrl?: string;
+  } {
+    const manifestPath = path.join(packagePath, 'project.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { existsOnDisk: false };
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+        subtitle?: unknown;
+        author?: unknown;
+        coverAssetId?: unknown;
+        database?: { path?: unknown };
+      };
+      const subtitle =
+        typeof raw.subtitle === 'string' && raw.subtitle.trim() ? raw.subtitle : undefined;
+      const author = typeof raw.author === 'string' && raw.author.trim() ? raw.author : undefined;
+      let coverDataUrl: string | undefined;
+
+      let coverAssetId =
+        typeof raw.coverAssetId === 'string' && raw.coverAssetId.trim()
+          ? raw.coverAssetId.trim()
+          : null;
+      const pkgRoot = path.resolve(packagePath);
+      const dbRel =
+        typeof raw.database?.path === 'string' ? raw.database.path : 'database/project.sqlite';
+      const dbPath = path.resolve(pkgRoot, dbRel);
+
+      if (
+        fs.existsSync(dbPath) &&
+        (dbPath === pkgRoot || dbPath.startsWith(`${pkgRoot}${path.sep}`))
+      ) {
+        try {
+          const ro = new DatabaseSync(dbPath, { readOnly: true });
+          try {
+            if (!coverAssetId) {
+              const profileRows = ro
+                .prepare('SELECT profile_json FROM edition_profiles ORDER BY updated_at DESC')
+                .all() as Array<{ profile_json: string }>;
+              for (const pr of profileRows) {
+                try {
+                  const cfg = JSON.parse(pr.profile_json) as { coverAssetId?: unknown };
+                  if (typeof cfg.coverAssetId === 'string' && cfg.coverAssetId.trim()) {
+                    coverAssetId = cfg.coverAssetId.trim();
+                    break;
+                  }
+                } catch {
+                  // ignore malformed profile JSON
+                }
+              }
+            }
+            if (coverAssetId) {
+              const row = ro
+                .prepare('SELECT relative_path, mime_type, byte_size FROM assets WHERE id = ?')
+                .get(coverAssetId) as
+                { relative_path: string; mime_type: string; byte_size: number } | undefined;
+              if (row && row.mime_type.startsWith('image/') && row.byte_size <= 2 * 1024 * 1024) {
+                const absImg = path.resolve(pkgRoot, row.relative_path);
+                if (
+                  absImg.startsWith(`${pkgRoot}${path.sep}`) &&
+                  fs.existsSync(absImg) &&
+                  fs.statSync(absImg).isFile()
+                ) {
+                  const bytes = fs.readFileSync(absImg);
+                  coverDataUrl = `data:${row.mime_type};base64,${bytes.toString('base64')}`;
+                }
+              }
+            }
+          } finally {
+            ro.close();
+          }
+        } catch {
+          // Non-fatal: keep subtitle/author even if SQLite read fails
+        }
+      }
+      return {
+        existsOnDisk: true,
+        ...(subtitle ? { subtitle } : {}),
+        ...(author ? { author } : {}),
+        ...(coverDataUrl ? { coverDataUrl } : {}),
+      };
+    } catch {
+      return { existsOnDisk: true };
+    }
+  }
+
   listRecents(): RecentProjectEntry[] {
     const rows = this.db
       .prepare(
@@ -265,18 +354,21 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
       last_opened_at: string;
     }>;
 
-    return rows.map((row) => ({
-      projectId: row.project_id,
-      title: row.title,
-      projectType: row.project_type,
-      packagePath: row.package_path,
-      archived: row.archived === 1,
-      documentCount: row.document_count,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      lastOpenedAt: row.last_opened_at,
-      existsOnDisk: fs.existsSync(path.join(row.package_path, 'project.json')),
-    }));
+    return rows.map((row) => {
+      const cardMeta = this.readProjectCardMeta(row.package_path);
+      return {
+        projectId: row.project_id,
+        title: row.title,
+        projectType: row.project_type,
+        packagePath: row.package_path,
+        archived: row.archived === 1,
+        documentCount: row.document_count,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        lastOpenedAt: row.last_opened_at,
+        ...cardMeta,
+      };
+    });
   }
 
   getRecentById(projectId: string): RecentProjectEntry | null {
@@ -301,6 +393,7 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
       | undefined;
 
     if (!row) return null;
+    const cardMeta = this.readProjectCardMeta(row.package_path);
     return {
       projectId: row.project_id,
       title: row.title,
@@ -311,7 +404,7 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       lastOpenedAt: row.last_opened_at,
-      existsOnDisk: fs.existsSync(path.join(row.package_path, 'project.json')),
+      ...cardMeta,
     };
   }
 

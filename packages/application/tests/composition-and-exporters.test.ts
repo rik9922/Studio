@@ -15,7 +15,11 @@ import {
   SqliteProjectDatabaseFactory,
   SqliteWorkspaceRepository,
 } from '@ucs/persistence-sqlite';
-import { FilesystemProjectPackageStore, readZipBuffer } from '@ucs/project-format';
+import {
+  FilesystemProjectPackageStore,
+  readZipBuffer,
+  renderCompositionPagesToHtml,
+} from '@ucs/project-format';
 import { CommandDispatcher } from '../src/dispatcher.js';
 import { NodeEnvironmentProbe } from '../src/environment-probe.js';
 import { StudioApplicationService } from '../src/studio-service.js';
@@ -382,6 +386,258 @@ describe('Wave B: HTML/Markdown/DOCX Exporters, Edition Delete & M6 Composition 
         masterName: 'title',
       });
       expect(page.pageNumber).toBe(1);
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('persists expanded composition frame properties, reusable master pages, and press-grade composed HTML/PDF output', async () => {
+    const { root, workspaceDir, service, workspaceRepo, invoke } = createHarness();
+    try {
+      const created = await invoke<{
+        manifest: { projectId: string; language: string; title: string };
+      }>('project.create', {
+        title: 'DTP Typography Volume',
+        projectType: 'magazine',
+        parentDirectory: workspaceDir,
+      });
+      const projectId = created.manifest.projectId;
+
+      const imgPath = path.join(root, 'plate.png');
+      fs.writeFileSync(imgPath, TINY_PNG);
+      const asset = await invoke<{ id: string }>('asset.import', {
+        projectId,
+        sourcePath: imgPath,
+      });
+
+      const page1 = await invoke<{ id: string }>('composition.createPage', {
+        projectId,
+        masterName: 'standard',
+        widthMm: 152.4,
+        heightMm: 228.6,
+      });
+      const page2 = await invoke<{ id: string }>('composition.createPage', {
+        projectId,
+        masterName: 'standard',
+        widthMm: 210,
+        heightMm: 297,
+      });
+
+      const saved = await invoke<{
+        frames: Array<{
+          id: string;
+          fontFamily: string;
+          textAlign: string;
+          opacity: number;
+          rotationDeg: number;
+          imageFit: string;
+          strokeColor: string | null;
+        }>;
+      }>('composition.saveFrames', {
+        projectId,
+        pageId: page1.id,
+        frames: [
+          {
+            frameType: 'text',
+            xMm: 22,
+            yMm: 25,
+            widthMm: 100,
+            heightMm: 60,
+            zIndex: 0,
+            locked: false,
+            visible: true,
+            columns: 1,
+            fontSizePt: 14,
+            fontFamily: 'mono',
+            textAlign: 'center',
+            opacity: 0.75,
+            rotationDeg: 5,
+            strokeColor: '#1E293B',
+            textContent: 'Rotated bordered mono frame.',
+          },
+          {
+            frameType: 'image',
+            xMm: 22,
+            yMm: 95,
+            widthMm: 80,
+            heightMm: 50,
+            zIndex: 1,
+            locked: false,
+            visible: true,
+            columns: 1,
+            fontSizePt: 11,
+            assetId: asset.id,
+            imageFit: 'contain',
+          },
+        ],
+      });
+
+      expect(saved.frames[0]).toMatchObject({
+        fontFamily: 'mono',
+        textAlign: 'center',
+        opacity: 0.75,
+        rotationDeg: 5,
+        strokeColor: '#1E293B',
+      });
+      expect(saved.frames[1]?.imageFit).toBe('contain');
+
+      // Save as custom master page and apply to page 2
+      const customMaster = await invoke<{ id: string; name: string }>('composition.saveMaster', {
+        projectId,
+        sourcePageId: page1.id,
+        name: 'Archival Plate Spread',
+      });
+      const masters = await invoke<Array<{ id: string; builtIn: boolean }>>(
+        'composition.listMasters',
+        { projectId },
+      );
+      expect(masters.some((m) => m.builtIn)).toBe(true);
+      expect(masters.some((m) => m.id === customMaster.id && !m.builtIn)).toBe(true);
+
+      const appliedPage2 = await invoke<{
+        masterName: string;
+        frames: Array<{ fontFamily: string; rotationDeg: number }>;
+      }>('composition.applyMaster', {
+        projectId,
+        pageId: page2.id,
+        masterId: customMaster.id,
+        applyDimensions: false,
+      });
+      expect(appliedPage2.masterName).toBe('Archival Plate Spread');
+      expect(appliedPage2.frames[0]).toMatchObject({ fontFamily: 'mono', rotationDeg: 5 });
+
+      const allPages = await invoke<
+        Array<Parameters<typeof renderCompositionPagesToHtml>[0]['pages'][number]>
+      >('composition.listPages', { projectId });
+      const html = renderCompositionPagesToHtml({
+        pages: allPages,
+        manifest: created.manifest as Parameters<
+          typeof renderCompositionPagesToHtml
+        >[0]['manifest'],
+        assetDataUrls: new Map([[asset.id, 'data:image/png;base64,AA==']]),
+      });
+      expect(html).toContain('@page comp_page_0 { size: 152.4mm 228.6mm;');
+      expect(html).toContain('@page comp_page_1 { size: 210mm 297mm;');
+      expect(html).toContain('JetBrains Mono');
+      expect(html).toContain('text-align:center');
+      expect(html).toContain('opacity:0.75');
+      expect(html).toContain('transform:rotate(5deg)');
+      expect(html).toContain('border:0.3mm solid #1E293B');
+      expect(html).toContain('object-fit:contain');
+
+      const delMaster = await invoke<{ deleted: boolean }>('composition.deleteMaster', {
+        projectId,
+        masterId: customMaster.id,
+      });
+      expect(delMaster.deleted).toBe(true);
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('creates and opens the built-in sample book with cover art, multi-chapter prose, research, composition spreads, and valid EPUB cover', async () => {
+    const { service, workspaceRepo, invoke } = createHarness();
+    try {
+      const opened = await invoke<{
+        manifest: { projectId: string; title: string; coverAssetId?: string | null };
+        documents: Array<{ id: string; title: string }>;
+      }>('project.createDemo', {});
+      const projectId = opened.manifest.projectId;
+      expect(opened.manifest.title).toContain('Cartographer');
+      expect(opened.manifest.coverAssetId).toBeTruthy();
+      expect(opened.documents.length).toBeGreaterThanOrEqual(2);
+
+      const assets = await invoke<Array<{ id: string }>>('asset.list', { projectId });
+      expect(assets.length).toBeGreaterThanOrEqual(2);
+
+      const sources = await invoke<Array<{ title: string }>>('research.listSources', { projectId });
+      expect(sources.length).toBeGreaterThanOrEqual(2);
+
+      const compPages = await invoke<Array<{ id: string }>>('composition.listPages', { projectId });
+      expect(compPages.length).toBeGreaterThanOrEqual(2);
+
+      const profiles = await invoke<
+        Array<{ id: string; config: { coverAssetId?: string | null } }>
+      >('edition.list', { projectId });
+      expect(profiles[0]?.config.coverAssetId).toBe(opened.manifest.coverAssetId);
+
+      const preflight = await invoke<{ ok: boolean }>('publish.preflight', {
+        projectId,
+        documentId: opened.documents[0]!.id,
+        editionProfileId: profiles[0]!.id,
+        compileAllDocuments: true,
+      });
+      expect(preflight.ok).toBe(true);
+
+      const epubJob = await invoke<{ outputPath: string; report: { valid: boolean } }>(
+        'publish.exportEpub',
+        {
+          projectId,
+          documentId: opened.documents[0]!.id,
+          editionProfileId: profiles[0]!.id,
+          compileAllDocuments: true,
+        },
+      );
+      expect(epubJob.report.valid).toBe(true);
+      const epubEntries = readZipBuffer(fs.readFileSync(epubJob.outputPath));
+      const names = epubEntries.map((e) => e.name);
+      expect(names).toContain('OEBPS/cover.xhtml');
+      const opf =
+        epubEntries.find((e) => e.name === 'OEBPS/content.opf')?.data.toString('utf8') ?? '';
+      expect(opf).toContain('properties="cover-image"');
+
+      const recents = await invoke<Array<{ projectId: string; coverDataUrl?: string }>>(
+        'workspace.listRecents',
+        {},
+      );
+      const demoRecent = recents.find((r) => r.projectId === projectId);
+      expect(demoRecent?.coverDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('resolves cover thumbnails on Recents from Edition Profiles and prevents accidental deletion of assigned cover assets', async () => {
+    const { root, workspaceDir, service, workspaceRepo, invoke } = createHarness();
+    try {
+      const created = await invoke<{
+        manifest: { projectId: string };
+      }>('project.create', {
+        title: 'Profile Cover Volume',
+        subtitle: 'Testing Edition Profile Cover Fallback',
+        author: 'A. Author',
+        projectType: 'book',
+        parentDirectory: workspaceDir,
+      });
+      const projectId = created.manifest.projectId;
+      const imgPath = path.join(root, 'cover.png');
+      fs.writeFileSync(imgPath, TINY_PNG);
+      const asset = await invoke<{ id: string }>('asset.import', {
+        projectId,
+        sourcePath: imgPath,
+      });
+
+      const profiles = await invoke<Array<{ id: string }>>('edition.list', { projectId });
+      await invoke('edition.update', {
+        projectId,
+        profileId: profiles[0]!.id,
+        config: { coverAssetId: asset.id },
+      });
+
+      await expect(invoke('asset.delete', { projectId, assetId: asset.id })).rejects.toThrow(
+        /Book Cover/i,
+      );
+
+      const recents = await invoke<
+        Array<{ projectId: string; author?: string; subtitle?: string; coverDataUrl?: string }>
+      >('workspace.listRecents', {});
+      const entry = recents.find((r) => r.projectId === projectId);
+      expect(entry?.author).toBe('A. Author');
+      expect(entry?.subtitle).toBe('Testing Edition Profile Cover Fallback');
+      expect(entry?.coverDataUrl).toMatch(/^data:image\/png;base64,/);
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();

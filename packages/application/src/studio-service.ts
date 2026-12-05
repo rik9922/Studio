@@ -17,6 +17,7 @@ import {
   type BibliographyResult,
   type CitationPreflightReport,
   type CommandPayloadMap,
+  type CompositionMasterPage,
   type CompositionPage,
   type CompositionPreflightReport,
   type DocumentContentResult,
@@ -60,6 +61,7 @@ import {
   type WorkspaceStateResult,
 } from '@ucs/contracts';
 import {
+  BUILTIN_COMPOSITION_MASTERS,
   DEFAULT_EDITION_CONFIG,
   applySuggestionToDocument,
   buildCitationPreflight,
@@ -90,6 +92,7 @@ import {
   TRIM_DIMENSIONS,
   buildDocxArchive,
   buildEpub3Archive,
+  compileDocumentsIntoBook,
   exportPortableProjectArchive,
   inspectFileMetadata,
   parseDocxToManuscript,
@@ -405,6 +408,442 @@ export class StudioApplicationService {
     return this.openProject({ projectPath: packagePath }, correlationId);
   }
 
+  async createDemoProject(correlationId: string): Promise<OpenedProject> {
+    const opened = await this.createProject(
+      {
+        title: "The Cartographer's Atlas",
+        subtitle: 'Notes on Typography, Paper & Distant Shores',
+        author: 'Elena Vance',
+        language: 'en',
+        description:
+          'An illustrated showcase edition demonstrating multi-chapter manuscripts, research citations, page composition spreads, cover artwork, and 3D presentation.',
+        projectType: 'book',
+        intendedOutput: 'Print PDF & EPUB 3',
+        starterStructure: 'book-starter',
+      },
+      correlationId,
+    );
+
+    const projectId = opened.manifest.projectId;
+    const session = this.getActiveSession(projectId);
+    const nowIso = new Date().toISOString();
+
+    // 1. Store rich custom SVG cover artwork + map plate asset
+    const coverSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#172536"/>
+      <stop offset="55%" stop-color="#1f364d"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f6d365"/>
+      <stop offset="100%" stop-color="#c2822a"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="url(#bg)"/>
+  <rect x="28" y="28" width="544" height="844" fill="none" stroke="url(#gold)" stroke-width="2.5" stroke-opacity="0.7"/>
+  <rect x="40" y="40" width="520" height="820" fill="none" stroke="url(#gold)" stroke-width="1" stroke-opacity="0.35"/>
+  <circle cx="300" cy="495" r="148" fill="none" stroke="url(#gold)" stroke-width="1.5" stroke-opacity="0.6"/>
+  <circle cx="300" cy="495" r="118" fill="none" stroke="url(#gold)" stroke-width="1" stroke-dasharray="4 6" stroke-opacity="0.5"/>
+  <polygon points="300,335 322,473 460,495 322,517 300,655 278,517 140,495 278,473" fill="url(#gold)" fill-opacity="0.22" stroke="url(#gold)" stroke-width="1.5"/>
+  <line x1="120" y1="495" x2="480" y2="495" stroke="url(#gold)" stroke-width="0.9" stroke-opacity="0.45"/>
+  <line x1="300" y1="315" x2="300" y2="675" stroke="url(#gold)" stroke-width="0.9" stroke-opacity="0.45"/>
+  <text x="300" y="135" text-anchor="middle" fill="#e2c275" font-family="Georgia, serif" font-size="16" letter-spacing="6">AN ILLUSTRATED EDITION</text>
+  <text x="300" y="210" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="44" font-weight="bold">THE CARTOGRAPHER'S</text>
+  <text x="300" y="264" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="48" font-weight="bold" letter-spacing="4">ATLAS</text>
+  <text x="300" y="308" text-anchor="middle" fill="#cbd5e1" font-family="Georgia, serif" font-style="italic" font-size="20">Notes on Typography, Paper &amp; Distant Shores</text>
+  <text x="300" y="790" text-anchor="middle" fill="#f6d365" font-family="Georgia, serif" font-size="22" letter-spacing="3">ELENA VANCE</text>
+  <text x="300" y="828" text-anchor="middle" fill="#94a3b8" font-family="Georgia, serif" font-size="13" letter-spacing="2">MERIDIAN PRESS · ARCHIVAL SERIES</text>
+</svg>`;
+
+    const plateSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="440" viewBox="0 0 720 440">
+  <rect width="720" height="440" fill="#f5efe6"/>
+  <rect x="18" y="18" width="684" height="404" fill="none" stroke="#8b7355" stroke-width="2"/>
+  <path d="M 80 310 Q 180 190 290 250 T 500 180 T 640 230" fill="none" stroke="#2c4a6b" stroke-width="3"/>
+  <path d="M 80 330 Q 210 250 340 290 T 640 270" fill="none" stroke="#8b7355" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <circle cx="290" cy="250" r="7" fill="#c2822a"/>
+  <circle cx="500" cy="180" r="7" fill="#c2822a"/>
+  <text x="360" y="74" text-anchor="middle" fill="#292524" font-family="Georgia, serif" font-size="22" font-weight="bold">PLATE I — NORTHERN MERIDIAN SURVEY</text>
+  <text x="360" y="388" text-anchor="middle" fill="#57534e" font-family="Georgia, serif" font-style="italic" font-size="15">Engraved after field notebooks kept aboard the Meridian, 1894</text>
+</svg>`;
+
+    const coverAsset = await this.storeAssetBuffer(
+      session,
+      'cartographer-cover.svg',
+      Buffer.from(coverSvg, 'utf8'),
+      correlationId,
+    );
+    const plateAsset = await this.storeAssetBuffer(
+      session,
+      'northern-meridian-plate.svg',
+      Buffer.from(plateSvg, 'utf8'),
+      correlationId,
+    );
+
+    // 2. Attach cover artwork to manifest and default Edition Profile
+    await this.updateProjectMetadata({ projectId, coverAssetId: coverAsset.id }, correlationId);
+    const profiles = this.listEditionProfiles(projectId);
+    if (profiles[0]) {
+      await this.updateEditionProfile(
+        {
+          projectId,
+          profileId: profiles[0].id,
+          name: '6×9 Hardcover Trade',
+          config: {
+            trimSize: '6x9-trade',
+            bookStyle: 'classic',
+            dropCaps: true,
+            sceneBreakOrnament: 'asterism',
+            coverAssetId: coverAsset.id,
+          },
+        },
+        correlationId,
+      );
+    }
+
+    // 3. Populate Chapter 1 & create Chapter 2 with rich prose, headings, quotes, scene breaks, and plate image
+    const starterDoc = opened.documents[0];
+    if (starterDoc) {
+      await this.renameDocument(
+        {
+          projectId,
+          documentId: starterDoc.id,
+          title: 'Chapter I — The Brass Compass',
+          wordGoal: 1200,
+        },
+        correlationId,
+      );
+      if (starterDoc.sections[0]) {
+        await this.updateSection(
+          {
+            projectId,
+            documentId: starterDoc.id,
+            sectionId: starterDoc.sections[0].id,
+            title: 'Scene 1: Chartroom at Dawn',
+            synopsis: 'Elena inspects the archival brass compass and charts the winter meridian.',
+          },
+          correlationId,
+        );
+      }
+      await this.createSection(
+        {
+          projectId,
+          documentId: starterDoc.id,
+          title: 'Scene 2: The Paper Mill',
+          kind: 'section',
+        },
+        correlationId,
+      );
+
+      await this.saveDocumentContent(
+        {
+          projectId,
+          documentId: starterDoc.id,
+          createRevision: true,
+          revisionSource: 'manual',
+          document: {
+            schemaVersion: 1,
+            type: 'doc',
+            content: [
+              {
+                type: 'heading',
+                attrs: { level: 1 },
+                content: [{ type: 'text', text: 'Chapter I — The Brass Compass' }],
+              },
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Every enduring atlas begins not with ink or copperplate, but with a stubborn silence between latitudes. On the oak drafting table beside the north window, the brass dividers cast long amber shadows across rag-cotton sheets milled specifically to survive salt air and winter damp.',
+                  },
+                ],
+              },
+              {
+                type: 'blockquote',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      {
+                        type: 'text',
+                        text: '“To measure a coastline honestly is to confess how much of the sea remains unmapped.”',
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'By nine o’clock the harbor fog had lifted enough to reveal the red stone lighthouse on Outer Shoal. Elena compared the 1894 survey bearings against her own pocket sextant readings, marking three subtle corrections in carmine ink.',
+                  },
+                ],
+              },
+              { type: 'horizontalRule' },
+              {
+                type: 'heading',
+                attrs: { level: 2 },
+                content: [{ type: 'text', text: 'The Northern Survey Plate' }],
+              },
+              {
+                type: 'image',
+                attrs: {
+                  assetId: plateAsset.id,
+                  alt: 'Northern Meridian Survey Plate',
+                  caption: 'Plate I — Northern Meridian Survey (1894 archival plate)',
+                },
+              },
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Each soundings line was spaced with the same care a master compositor gives to lead type: generous margins to let the eye rest, crisp hairlines for depth contours, and Roman capitals reserved solely for capes that had earned their names through winter crossings.',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        correlationId,
+      );
+    }
+
+    const ch2 = await this.createDocument(
+      {
+        projectId,
+        title: 'Chapter II — Lead, Rag & Presswork',
+        documentType: 'chapter',
+        language: 'en',
+      },
+      correlationId,
+    );
+    await this.createSection(
+      { projectId, documentId: ch2.id, title: 'Binding & Signature Folding', kind: 'chapter' },
+      correlationId,
+    );
+    await this.saveDocumentContent(
+      {
+        projectId,
+        documentId: ch2.id,
+        createRevision: true,
+        revisionSource: 'manual',
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [
+            {
+              type: 'heading',
+              attrs: { level: 1 },
+              content: [{ type: 'text', text: 'Chapter II — Lead, Rag & Presswork' }],
+            },
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'When the manuscript arrived at the bindery in late October, the pressman tested three weights of cream laid paper before settling on ninety-gram cotton stock. A book meant to travel in a coat pocket must open flat without cracking its sewn spine.',
+                },
+              ],
+            },
+            { type: 'horizontalRule' },
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Final proofs were inspected by candlelight and daylight alike—checking drop caps, running headers, and folio balance across every facing spread.',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      correlationId,
+    );
+
+    // 4. Add Research Sources & Annotations
+    const src1 = this.createResearchSource(
+      {
+        projectId,
+        sourceType: 'book',
+        title: 'The Elements of Typographic Style',
+        authors: ['Robert Bringhurst'],
+        publisher: 'Hartley & Marks',
+        publicationDate: '2012',
+        identifier: 'ISBN 978-0881792126',
+        language: 'en',
+      },
+      correlationId,
+    );
+    this.createResearchAnnotation(
+      {
+        projectId,
+        sourceId: src1.id,
+        documentId: starterDoc?.id ?? null,
+        kind: 'quote',
+        locator: 'p. 144',
+        quoteText:
+          'Page proportions rooted in harmonic intervals give the hand and eye quiet room.',
+        noteText: 'Used for 6x9 trade paperback margin proportions and running header placement.',
+      },
+      correlationId,
+    );
+    this.createResearchSource(
+      {
+        projectId,
+        sourceType: 'archive',
+        title: 'Meridian Hydrographic Survey Logbook',
+        authors: ['H. Lindqvist'],
+        publisher: 'North Sea Admiralty Archive',
+        publicationDate: '1894',
+        identifier: 'ARC-1894-NS04',
+        assetId: plateAsset.id,
+        language: 'en',
+      },
+      correlationId,
+    );
+
+    // 5. Create Composition Studio Spread Pages
+    const p1 = this.createCompositionPage(
+      {
+        projectId,
+        masterName: 'title',
+        widthMm: 152.4,
+        heightMm: 228.6,
+        marginTopMm: 20,
+        marginBottomMm: 20,
+        marginInsideMm: 22,
+        marginOutsideMm: 18,
+        bleedMm: 3,
+      },
+      correlationId,
+    );
+    this.saveCompositionFrames(
+      {
+        projectId,
+        pageId: p1.id,
+        frames: [
+          {
+            frameType: 'image',
+            xMm: 22,
+            yMm: 24,
+            widthMm: 108,
+            heightMm: 66,
+            zIndex: 0,
+            locked: false,
+            visible: true,
+            columns: 1,
+            assetId: plateAsset.id,
+            fillColor: '#F5EFE6',
+            strokeColor: '#8B7355',
+            fontSizePt: 11,
+            fontFamily: 'serif',
+            textAlign: 'left',
+            opacity: 1,
+            rotationDeg: 0,
+            imageFit: 'contain',
+          },
+          {
+            frameType: 'text',
+            xMm: 22,
+            yMm: 100,
+            widthMm: 108,
+            heightMm: 32,
+            zIndex: 1,
+            locked: false,
+            visible: true,
+            columns: 1,
+            textContent: "THE CARTOGRAPHER'S ATLAS\nNotes on Typography, Paper & Distant Shores",
+            fillColor: null,
+            strokeColor: null,
+            fontSizePt: 18,
+            fontFamily: 'serif',
+            textAlign: 'center',
+            opacity: 1,
+            rotationDeg: 0,
+            imageFit: 'cover',
+          },
+          {
+            frameType: 'text',
+            xMm: 22,
+            yMm: 140,
+            widthMm: 108,
+            heightMm: 64,
+            zIndex: 2,
+            locked: false,
+            visible: true,
+            columns: 2,
+            textContent:
+              'Every enduring atlas begins with quiet margins, honest coastlines, and paper milled to survive salt air. In these pages we trace the craft of bookmaking from lead type to stitched signatures.',
+            fillColor: null,
+            strokeColor: null,
+            fontSizePt: 10.5,
+            fontFamily: 'serif',
+            textAlign: 'justify',
+            opacity: 1,
+            rotationDeg: 0,
+            imageFit: 'cover',
+          },
+        ],
+      },
+      correlationId,
+    );
+
+    const p2 = this.createCompositionPage(
+      {
+        projectId,
+        masterName: 'full-bleed',
+        widthMm: 152.4,
+        heightMm: 228.6,
+        marginTopMm: 20,
+        marginBottomMm: 20,
+        marginInsideMm: 22,
+        marginOutsideMm: 18,
+        bleedMm: 3,
+      },
+      correlationId,
+    );
+    this.saveCompositionFrames(
+      {
+        projectId,
+        pageId: p2.id,
+        frames: [
+          {
+            frameType: 'image',
+            xMm: -3,
+            yMm: -3,
+            widthMm: 158.4,
+            heightMm: 234.6,
+            zIndex: 0,
+            locked: false,
+            visible: true,
+            columns: 1,
+            assetId: coverAsset.id,
+            fillColor: '#172536',
+            strokeColor: null,
+            fontSizePt: 11,
+            fontFamily: 'serif',
+            textAlign: 'left',
+            opacity: 1,
+            rotationDeg: 0,
+            imageFit: 'cover',
+          },
+        ],
+      },
+      correlationId,
+    );
+
+    this.logger.info('project.demo_created', { correlationId, projectId, nowIso });
+    return this.openProject({ projectId }, correlationId);
+  }
+
   async openProject(
     input: CommandPayloadMap['project.open'],
     correlationId: string,
@@ -617,6 +1056,8 @@ export class StudioApplicationService {
         ...(input.intendedOutput !== undefined
           ? { intendedOutput: input.intendedOutput.trim() || undefined }
           : {}),
+        ...(input.coverAssetId !== undefined ? { coverAssetId: input.coverAssetId } : {}),
+        ...(input.wordGoal !== undefined ? { wordGoal: input.wordGoal } : {}),
         updatedAt: nowIso,
         lastSavedByVersion: APP_VERSION,
         application: {
@@ -905,6 +1346,7 @@ export class StudioApplicationService {
       documentId: input.documentId,
       title: input.title,
       language: input.language,
+      wordGoal: input.wordGoal,
       nowIso,
     });
 
@@ -976,7 +1418,9 @@ export class StudioApplicationService {
       sectionId: input.sectionId,
       title: input.title,
       kind: input.kind,
+      synopsis: input.synopsis,
       moveDirection: input.moveDirection,
+      targetPosition: input.targetPosition,
       nowIso,
     });
     await this.touchProjectAfterDocumentChange(session, nowIso);
@@ -1422,6 +1866,15 @@ export class StudioApplicationService {
         `Asset "${asset.originalName}" is referenced in ${asset.referenceCount} document(s). Remove references or pass force=true to delete.`,
       );
     }
+    const usedAsCover =
+      session.manifest.coverAssetId === input.assetId ||
+      session.db.listEditionProfiles().some((p) => p.config.coverAssetId === input.assetId);
+    if (usedAsCover && !input.force) {
+      throw new StudioError(
+        'VALIDATION_ERROR',
+        `Asset "${asset.originalName}" is assigned as Book Cover artwork. Unassign it before deleting.`,
+      );
+    }
 
     const deleted = session.db.deleteAsset(input.assetId);
     const nowIso = new Date().toISOString();
@@ -1817,12 +2270,46 @@ export class StudioApplicationService {
     return { deleted: session.db.deleteEditionProfile(input.profileId) };
   }
 
+  private resolvePublishContent(
+    session: ActiveProjectSession,
+    documentId: string,
+    compileAllDocuments?: boolean,
+  ): DocumentContentResult {
+    if (!compileAllDocuments) {
+      return this.getDocumentContent({
+        projectId: session.projectId,
+        documentId,
+      });
+    }
+    const docs = session.db.listDocuments();
+    if (docs.length === 0) {
+      return this.getDocumentContent({
+        projectId: session.projectId,
+        documentId,
+      });
+    }
+    const entries = docs.map((d) => {
+      const c = this.getDocumentContent({ projectId: session.projectId, documentId: d.id });
+      return { title: c.title, doc: c.document };
+    });
+    const compiled = compileDocumentsIntoBook(entries);
+    const primary = this.getDocumentContent({ projectId: session.projectId, documentId });
+    return {
+      ...primary,
+      title: session.manifest.title,
+      document: compiled,
+      stats: computeManuscriptStats(compiled),
+      outline: extractOutline(compiled),
+    };
+  }
+
   runPreflight(input: CommandPayloadMap['publish.preflight']): PreflightReport {
     const session = this.getActiveSession(input.projectId);
-    const content = this.getDocumentContent({
-      projectId: input.projectId,
-      documentId: input.documentId,
-    });
+    const content = this.resolvePublishContent(
+      session,
+      input.documentId,
+      input.compileAllDocuments,
+    );
     const profile = session.db.getEditionProfile(input.editionProfileId);
     if (!profile) {
       throw new StudioError(
@@ -1861,8 +2348,12 @@ export class StudioApplicationService {
       });
     }
 
-    // Check referenced assets exist and match SHA-256
+    // Check referenced assets (plus optional cover asset) exist and match SHA-256
     const assetIds = extractAssetReferences(content.document);
+    const coverAssetId = profile.config.coverAssetId ?? session.manifest.coverAssetId ?? null;
+    if (coverAssetId && !assetIds.includes(coverAssetId)) {
+      assetIds.push(coverAssetId);
+    }
     for (const assetId of assetIds) {
       const asset = session.db.getAsset(assetId);
       if (!asset) {
@@ -1907,10 +2398,11 @@ export class StudioApplicationService {
 
   generatePagePreview(input: CommandPayloadMap['publish.preview']): PagePreviewResult {
     const session = this.getActiveSession(input.projectId);
-    const content = this.getDocumentContent({
-      projectId: input.projectId,
-      documentId: input.documentId,
-    });
+    const content = this.resolvePublishContent(
+      session,
+      input.documentId,
+      input.compileAllDocuments,
+    );
     const profile = session.db.getEditionProfile(input.editionProfileId);
     if (!profile) {
       throw new StudioError(
@@ -1919,7 +2411,8 @@ export class StudioApplicationService {
       );
     }
 
-    const assetDataUrls = this.collectAssetDataUrls(session, content.document);
+    const coverAssetId = profile.config.coverAssetId ?? session.manifest.coverAssetId ?? null;
+    const assetDataUrls = this.collectAssetDataUrls(session, content.document, coverAssetId);
     const html = renderManuscriptToPagedHtml({
       doc: content.document,
       documentTitle: content.title,
@@ -1945,10 +2438,11 @@ export class StudioApplicationService {
   ): Promise<ExportJobRecord> {
     const session = this.getActiveSession(input.projectId);
     this.assertOutputAllowedForSession(session, input.outputPath, 'PDF export');
-    const content = this.getDocumentContent({
-      projectId: input.projectId,
-      documentId: input.documentId,
-    });
+    const content = this.resolvePublishContent(
+      session,
+      input.documentId,
+      input.compileAllDocuments,
+    );
     const profile = session.db.getEditionProfile(input.editionProfileId);
     if (!profile) {
       throw new StudioError(
@@ -1961,6 +2455,7 @@ export class StudioApplicationService {
       projectId: input.projectId,
       documentId: input.documentId,
       editionProfileId: input.editionProfileId,
+      compileAllDocuments: input.compileAllDocuments,
     });
     if (!preflight.ok) {
       throw new StudioError(
@@ -1984,7 +2479,8 @@ export class StudioApplicationService {
           nowIso,
         );
 
-    const assetDataUrls = this.collectAssetDataUrls(session, content.document);
+    const coverAssetId = profile.config.coverAssetId ?? session.manifest.coverAssetId ?? null;
+    const assetDataUrls = this.collectAssetDataUrls(session, content.document, coverAssetId);
     const html = renderManuscriptToPagedHtml({
       doc: content.document,
       documentTitle: content.title,
@@ -2078,10 +2574,11 @@ export class StudioApplicationService {
   ): Promise<ExportJobRecord> {
     const session = this.getActiveSession(input.projectId);
     this.assertOutputAllowedForSession(session, input.outputPath, 'EPUB export');
-    const content = this.getDocumentContent({
-      projectId: input.projectId,
-      documentId: input.documentId,
-    });
+    const content = this.resolvePublishContent(
+      session,
+      input.documentId,
+      input.compileAllDocuments,
+    );
     const profile = session.db.getEditionProfile(input.editionProfileId);
     if (!profile) {
       throw new StudioError(
@@ -2094,6 +2591,7 @@ export class StudioApplicationService {
       projectId: input.projectId,
       documentId: input.documentId,
       editionProfileId: input.editionProfileId,
+      compileAllDocuments: input.compileAllDocuments,
     });
     if (!preflight.ok) {
       throw new StudioError(
@@ -2116,19 +2614,8 @@ export class StudioApplicationService {
           nowIso,
         );
 
-    const epubAssets: EpubAssetFile[] = [];
-    for (const assetId of extractAssetReferences(content.document)) {
-      const asset = session.db.getAsset(assetId);
-      if (!asset) continue;
-      const absPath = path.resolve(session.packagePath, asset.relativePath);
-      if (!fs.existsSync(absPath)) continue;
-      epubAssets.push({
-        assetId: asset.id,
-        fileName: asset.originalName,
-        mimeType: asset.mimeType,
-        data: fs.readFileSync(absPath),
-      });
-    }
+    const coverAssetId = profile.config.coverAssetId ?? session.manifest.coverAssetId ?? null;
+    const epubAssets = this.collectEpubAssets(session, content.document, coverAssetId);
 
     const epubBuffer = buildEpub3Archive({
       doc: content.document,
@@ -2192,9 +2679,14 @@ export class StudioApplicationService {
   private collectEpubAssets(
     session: ActiveProjectSession,
     doc: ManuscriptDocument,
+    extraAssetId?: string | null,
   ): EpubAssetFile[] {
     const assets: EpubAssetFile[] = [];
-    for (const assetId of extractAssetReferences(doc)) {
+    const ids = new Set<string>(extractAssetReferences(doc));
+    if (extraAssetId) {
+      ids.add(extraAssetId);
+    }
+    for (const assetId of ids) {
       const asset = session.db.getAsset(assetId);
       if (!asset) continue;
       const absPath = path.resolve(session.packagePath, asset.relativePath);
@@ -2204,6 +2696,8 @@ export class StudioApplicationService {
         fileName: asset.originalName,
         mimeType: asset.mimeType,
         data: fs.readFileSync(absPath),
+        width: asset.width,
+        height: asset.height,
       });
     }
     return assets;
@@ -2226,10 +2720,11 @@ export class StudioApplicationService {
     const { input, targetFormat, extension, label, correlationId, build } = params;
     const session = this.getActiveSession(input.projectId);
     this.assertOutputAllowedForSession(session, input.outputPath, `${label} export`);
-    const content = this.getDocumentContent({
-      projectId: input.projectId,
-      documentId: input.documentId,
-    });
+    const content = this.resolvePublishContent(
+      session,
+      input.documentId,
+      input.compileAllDocuments,
+    );
     const profile = session.db.getEditionProfile(input.editionProfileId);
     if (!profile) {
       throw new StudioError(
@@ -2242,6 +2737,7 @@ export class StudioApplicationService {
       projectId: input.projectId,
       documentId: input.documentId,
       editionProfileId: input.editionProfileId,
+      compileAllDocuments: input.compileAllDocuments,
     });
     if (!preflight.ok) {
       throw new StudioError(
@@ -2324,12 +2820,13 @@ export class StudioApplicationService {
       label: 'HTML',
       correlationId,
       build: ({ session, content, profile }) => {
+        const coverAssetId = profile.config.coverAssetId ?? session.manifest.coverAssetId ?? null;
         const html = renderManuscriptToStandaloneHtml({
           doc: content.document,
           documentTitle: content.title,
           manifest: session.manifest,
           profile,
-          assetDataUrls: this.collectAssetDataUrls(session, content.document),
+          assetDataUrls: this.collectAssetDataUrls(session, content.document, coverAssetId),
         });
         return {
           payload: Buffer.from(html, 'utf8'),
@@ -2374,13 +2871,14 @@ export class StudioApplicationService {
       extension: 'docx',
       label: 'DOCX',
       correlationId,
-      build: ({ session, content }) => {
+      build: ({ session, content, profile }) => {
         const assets = this.collectEpubAssets(session, content.document);
         const docxBuffer = buildDocxArchive({
           doc: content.document,
           documentTitle: content.title,
           manifest: session.manifest,
           assets,
+          profile,
         });
         return {
           payload: docxBuffer,
@@ -2398,9 +2896,14 @@ export class StudioApplicationService {
   private collectAssetDataUrls(
     session: ActiveProjectSession,
     doc: ManuscriptDocument,
+    extraAssetId?: string | null,
   ): Map<string, string> {
     const map = new Map<string, string>();
-    for (const assetId of extractAssetReferences(doc)) {
+    const ids = new Set<string>(extractAssetReferences(doc));
+    if (extraAssetId) {
+      ids.add(extraAssetId);
+    }
+    for (const assetId of ids) {
       const asset = session.db.getAsset(assetId);
       if (!asset) continue;
       const absPath = path.resolve(session.packagePath, asset.relativePath);
@@ -2993,6 +3496,11 @@ export class StudioApplicationService {
       fillColor: frame.fillColor?.trim() || null,
       strokeColor: frame.strokeColor?.trim() || null,
       fontSizePt: frame.fontSizePt,
+      fontFamily: frame.fontFamily ?? ('serif' as const),
+      textAlign: frame.textAlign ?? ('left' as const),
+      opacity: typeof frame.opacity === 'number' ? frame.opacity : 1,
+      rotationDeg: typeof frame.rotationDeg === 'number' ? frame.rotationDeg : 0,
+      imageFit: frame.imageFit ?? ('cover' as const),
     }));
     const updated = session.db.replaceCompositionPageFrames({
       pageId: input.pageId,
@@ -3004,6 +3512,148 @@ export class StudioApplicationService {
       action: 'frames.saved',
     });
     return updated;
+  }
+
+  listCompositionMasters(projectId: string): CompositionMasterPage[] {
+    const session = this.getActiveSession(projectId);
+    return [...BUILTIN_COMPOSITION_MASTERS, ...session.db.listCustomCompositionMasters()];
+  }
+
+  saveCompositionMaster(
+    input: CommandPayloadMap['composition.saveMaster'],
+    correlationId: string,
+  ): CompositionMasterPage {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const sourcePage = session.db.getCompositionPage(input.sourcePageId);
+    if (!sourcePage) {
+      throw new StudioError(
+        'DOCUMENT_NOT_FOUND',
+        `Composition page "${input.sourcePageId}" not found.`,
+      );
+    }
+    const master: CompositionMasterPage = {
+      id: `custom:${generateUuidV7()}`,
+      name: input.name.trim(),
+      description: input.description?.trim() || `Saved from Page ${sourcePage.pageNumber}`,
+      builtIn: false,
+      widthMm: sourcePage.widthMm,
+      heightMm: sourcePage.heightMm,
+      marginTopMm: sourcePage.marginTopMm,
+      marginBottomMm: sourcePage.marginBottomMm,
+      marginInsideMm: sourcePage.marginInsideMm,
+      marginOutsideMm: sourcePage.marginOutsideMm,
+      bleedMm: sourcePage.bleedMm,
+      frames: sourcePage.frames.map((f) => ({
+        frameType: f.frameType,
+        xMm: f.xMm,
+        yMm: f.yMm,
+        widthMm: f.widthMm,
+        heightMm: f.heightMm,
+        zIndex: f.zIndex,
+        columns: f.columns,
+        textContent: f.textContent,
+        assetId: f.assetId,
+        fillColor: f.fillColor,
+        strokeColor: f.strokeColor,
+        fontSizePt: f.fontSizePt,
+        fontFamily: f.fontFamily,
+        textAlign: f.textAlign,
+        opacity: f.opacity,
+        rotationDeg: f.rotationDeg,
+        imageFit: f.imageFit,
+      })),
+    };
+    const saved = session.db.saveCustomCompositionMaster(master);
+    this.emit('CompositionUpdated', saved.id, session.revision, correlationId, {
+      projectId: session.projectId,
+      action: 'master.saved',
+    });
+    return saved;
+  }
+
+  applyCompositionMaster(
+    input: CommandPayloadMap['composition.applyMaster'],
+    correlationId: string,
+  ): CompositionPage {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const page = session.db.getCompositionPage(input.pageId);
+    if (!page) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Composition page "${input.pageId}" not found.`);
+    }
+    const allMasters = this.listCompositionMasters(input.projectId);
+    const master = allMasters.find((m) => m.id === input.masterId || m.name === input.masterId);
+    if (!master) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Master page "${input.masterId}" not found.`);
+    }
+    const nowIso = new Date().toISOString();
+    session.db.updateCompositionPage({
+      pageId: page.id,
+      masterName: master.name,
+      ...(input.applyDimensions
+        ? {
+            widthMm: master.widthMm,
+            heightMm: master.heightMm,
+            marginTopMm: master.marginTopMm,
+            marginBottomMm: master.marginBottomMm,
+            marginInsideMm: master.marginInsideMm,
+            marginOutsideMm: master.marginOutsideMm,
+            bleedMm: master.bleedMm,
+          }
+        : {}),
+      nowIso,
+    });
+
+    const fallbackAssetId =
+      session.db.listAssets().find((a) => a.mimeType.startsWith('image/'))?.id ?? null;
+    const updated = session.db.replaceCompositionPageFrames({
+      pageId: page.id,
+      frames: master.frames.map((f, idx) => ({
+        id: generateUuidV7(),
+        frameType: f.frameType,
+        xMm: f.xMm,
+        yMm: f.yMm,
+        widthMm: f.widthMm,
+        heightMm: f.heightMm,
+        zIndex: idx,
+        locked: false,
+        visible: true,
+        columns: f.columns,
+        textContent: f.textContent ?? null,
+        assetId: f.frameType === 'image' ? (f.assetId ?? fallbackAssetId) : null,
+        fillColor: f.fillColor ?? null,
+        strokeColor: f.strokeColor ?? null,
+        fontSizePt: f.fontSizePt,
+        fontFamily: f.fontFamily,
+        textAlign: f.textAlign,
+        opacity: f.opacity,
+        rotationDeg: f.rotationDeg,
+        imageFit: f.imageFit,
+      })),
+      nowIso,
+    });
+    this.emit('CompositionUpdated', updated.id, session.revision, correlationId, {
+      projectId: session.projectId,
+      action: 'master.applied',
+    });
+    return updated;
+  }
+
+  deleteCompositionMaster(
+    input: CommandPayloadMap['composition.deleteMaster'],
+    correlationId: string,
+  ): { deleted: boolean } {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const deleted = session.db.deleteCustomCompositionMaster(input.masterId);
+    if (deleted) {
+      this.emit('CompositionUpdated', input.masterId, session.revision, correlationId, {
+        projectId: session.projectId,
+        action: 'master.deleted',
+      });
+    }
+    return { deleted };
   }
 
   runCompositionPreflight(projectId: string): CompositionPreflightReport {

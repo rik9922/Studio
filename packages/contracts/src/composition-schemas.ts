@@ -7,6 +7,15 @@ import { z } from 'zod';
 export const CompositionFrameTypeSchema = z.enum(['text', 'image', 'shape', 'caption']);
 export type CompositionFrameType = z.infer<typeof CompositionFrameTypeSchema>;
 
+export const CompositionFrameFontFamilySchema = z.enum(['serif', 'sans', 'mono']);
+export type CompositionFrameFontFamily = z.infer<typeof CompositionFrameFontFamilySchema>;
+
+export const CompositionFrameTextAlignSchema = z.enum(['left', 'center', 'right', 'justify']);
+export type CompositionFrameTextAlign = z.infer<typeof CompositionFrameTextAlignSchema>;
+
+export const CompositionFrameImageFitSchema = z.enum(['cover', 'contain', 'fill']);
+export type CompositionFrameImageFit = z.infer<typeof CompositionFrameImageFitSchema>;
+
 export const CompositionFrameSchema = z.object({
   id: z.string().min(1),
   pageId: z.string().min(1),
@@ -24,6 +33,11 @@ export const CompositionFrameSchema = z.object({
   fillColor: z.string().max(64).nullable(),
   strokeColor: z.string().max(64).nullable(),
   fontSizePt: z.number().min(6).max(96).default(11),
+  fontFamily: CompositionFrameFontFamilySchema.default('serif'),
+  textAlign: CompositionFrameTextAlignSchema.default('left'),
+  opacity: z.number().min(0).max(1).default(1),
+  rotationDeg: z.number().min(-180).max(180).default(0),
+  imageFit: CompositionFrameImageFitSchema.default('cover'),
 });
 export type CompositionFrame = z.infer<typeof CompositionFrameSchema>;
 
@@ -88,8 +102,50 @@ export const CompositionFrameInputSchema = z
     fillColor: z.string().trim().max(64).nullable().optional(),
     strokeColor: z.string().trim().max(64).nullable().optional(),
     fontSizePt: z.number().min(6).max(96).default(11),
+    fontFamily: CompositionFrameFontFamilySchema.default('serif'),
+    textAlign: CompositionFrameTextAlignSchema.default('left'),
+    opacity: z.number().min(0).max(1).default(1),
+    rotationDeg: z.number().min(-180).max(180).default(0),
+    imageFit: CompositionFrameImageFitSchema.default('cover'),
   })
   .strict();
+
+export const CompositionMasterFrameSchema = z.object({
+  frameType: CompositionFrameTypeSchema,
+  xMm: z.number().min(-20).max(500),
+  yMm: z.number().min(-20).max(500),
+  widthMm: z.number().min(5).max(500),
+  heightMm: z.number().min(5).max(500),
+  zIndex: z.number().int().min(0).max(10000).default(0),
+  columns: z.number().int().min(1).max(6).default(1),
+  textContent: z.string().max(12000).nullable().optional(),
+  assetId: z.string().max(128).nullable().optional(),
+  fillColor: z.string().max(64).nullable().optional(),
+  strokeColor: z.string().max(64).nullable().optional(),
+  fontSizePt: z.number().min(6).max(96).default(11),
+  fontFamily: CompositionFrameFontFamilySchema.default('serif'),
+  textAlign: CompositionFrameTextAlignSchema.default('left'),
+  opacity: z.number().min(0).max(1).default(1),
+  rotationDeg: z.number().min(-180).max(180).default(0),
+  imageFit: CompositionFrameImageFitSchema.default('cover'),
+});
+export type CompositionMasterFrame = z.infer<typeof CompositionMasterFrameSchema>;
+
+export const CompositionMasterPageSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().min(1).max(80),
+  description: z.string().max(300).default(''),
+  builtIn: z.boolean().default(false),
+  widthMm: z.number().min(50).max(600),
+  heightMm: z.number().min(50).max(600),
+  marginTopMm: z.number().min(0).max(100),
+  marginBottomMm: z.number().min(0).max(100),
+  marginInsideMm: z.number().min(0).max(100),
+  marginOutsideMm: z.number().min(0).max(100),
+  bleedMm: z.number().min(0).max(20).default(3),
+  frames: z.array(CompositionMasterFrameSchema),
+});
+export type CompositionMasterPage = z.infer<typeof CompositionMasterPageSchema>;
 
 export const CompositionListPagesPayloadSchema = z
   .object({
@@ -153,5 +209,36 @@ export const CompositionExportPdfPayloadSchema = z
   .object({
     projectId: z.string().min(1).max(128),
     outputPath: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const CompositionListMastersPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const CompositionSaveMasterPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    sourcePageId: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+export const CompositionApplyMasterPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    pageId: z.string().min(1).max(128),
+    masterId: z.string().min(1).max(128),
+    applyDimensions: z.boolean().default(false),
+  })
+  .strict();
+
+export const CompositionDeleteMasterPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    masterId: z.string().min(1).max(128),
   })
   .strict();

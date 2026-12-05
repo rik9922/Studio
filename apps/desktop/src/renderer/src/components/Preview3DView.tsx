@@ -3,6 +3,8 @@ import type {
   DocumentContentResult,
   DocumentSummary,
   EditionProfile,
+  ManuscriptDocument,
+  ManuscriptNode,
   ProjectManifest,
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
@@ -10,9 +12,9 @@ import {
   TRIM_MM_PRESETS,
   computeBook3DGeometry,
   computeSlidingTextureWindow,
-  extractPlainText,
+  extractNodeText,
 } from '@ucs/domain';
-import { Camera, RotateCcw } from 'lucide-react';
+import { Book, BookOpen, Camera, RotateCcw } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { invokeCommand } from '../ipc-client.js';
@@ -26,6 +28,12 @@ interface Preview3DViewProps {
 }
 
 type LightingPreset = 'daylight' | 'warm-editorial' | 'gallery-spot';
+type PresentationMode = 'open-spread' | 'closed-standing';
+
+interface StyledBlock {
+  kind: 'h1' | 'h2' | 'h3' | 'p' | 'quote' | 'hr' | 'list';
+  text: string;
+}
 
 const LIGHTING_PRESETS: Record<
   LightingPreset,
@@ -72,14 +80,173 @@ const LIGHTING_PRESETS: Record<
   },
 };
 
-function paginatePlainText(text: string, charsPerPage = 700): string[] {
-  const clean = text.trim();
-  if (!clean) return ['[Empty Manuscript]'];
-  const pages: string[] = [];
-  let cursor = 0;
-  while (cursor < clean.length) {
-    pages.push(clean.slice(cursor, cursor + charsPerPage));
-    cursor += charsPerPage;
+function collectStyledBlocks(doc: ManuscriptDocument | null, docTitle: string): StyledBlock[] {
+  if (!doc || !doc.content || doc.content.length === 0) {
+    return [
+      { kind: 'h1', text: docTitle },
+      { kind: 'p', text: '[Empty Manuscript]' },
+    ];
+  }
+  const blocks: StyledBlock[] = [];
+  const pushNode = (node: ManuscriptNode) => {
+    switch (node.type) {
+      case 'heading': {
+        const level = Math.min(3, Math.max(1, Number(node.attrs?.['level'] ?? 1)));
+        const text = extractNodeText(node).trim();
+        if (text) {
+          blocks.push({ kind: level === 1 ? 'h1' : level === 2 ? 'h2' : 'h3', text });
+        }
+        break;
+      }
+      case 'paragraph': {
+        const text = extractNodeText(node).trim();
+        if (text) {
+          blocks.push({ kind: 'p', text });
+        }
+        break;
+      }
+      case 'blockquote': {
+        const text = extractNodeText(node).trim();
+        if (text) {
+          blocks.push({ kind: 'quote', text });
+        }
+        break;
+      }
+      case 'horizontalRule': {
+        blocks.push({ kind: 'hr', text: '⁂' });
+        break;
+      }
+      case 'bulletList':
+      case 'orderedList': {
+        (node.content ?? []).forEach((item, idx) => {
+          const text = extractNodeText(item).trim();
+          if (text) {
+            const prefix = node.type === 'orderedList' ? `${idx + 1}. ` : '• ';
+            blocks.push({ kind: 'list', text: `${prefix}${text}` });
+          }
+        });
+        break;
+      }
+      case 'image': {
+        const caption =
+          typeof node.attrs?.['caption'] === 'string' && node.attrs['caption'].trim()
+            ? node.attrs['caption']
+            : String(node.attrs?.['alt'] ?? 'Figure');
+        blocks.push({ kind: 'quote', text: `[Illustration: ${caption}]` });
+        break;
+      }
+      default: {
+        const text = extractNodeText(node).trim();
+        if (text) {
+          blocks.push({ kind: 'p', text });
+        }
+      }
+    }
+  };
+
+  for (const node of doc.content) {
+    pushNode(node);
+  }
+  if (blocks.length === 0) {
+    blocks.push({ kind: 'h1', text: docTitle }, { kind: 'p', text: '[Empty Manuscript]' });
+  }
+  return blocks;
+}
+
+function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let line = '';
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (ctx.measureText(candidate).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function paginateStyledBlocks(blocks: StyledBlock[]): StyledBlock[][] {
+  const measureCanvas = document.createElement('canvas');
+  const ctx = measureCanvas.getContext('2d');
+  const pages: StyledBlock[][] = [];
+  const startY = 98;
+  const maxY = 768 - 72;
+  let current: StyledBlock[] = [];
+  let y = startY;
+
+  for (const block of blocks) {
+    if (block.kind === 'hr' || !ctx) {
+      const blockHeight = block.kind === 'hr' ? 36 : 28;
+      if (y + blockHeight > maxY && current.length > 0) {
+        pages.push(current);
+        current = [];
+        y = startY;
+      }
+      current.push(block);
+      y += blockHeight;
+      continue;
+    }
+
+    const font =
+      block.kind === 'h1'
+        ? 'bold 28px Georgia, serif'
+        : block.kind === 'h2'
+          ? 'bold 22px Georgia, serif'
+          : block.kind === 'h3'
+            ? 'italic 20px Georgia, serif'
+            : block.kind === 'quote'
+              ? 'italic 19px Georgia, serif'
+              : '19px Georgia, serif';
+    ctx.font = font;
+    const lineHeight = block.kind === 'h1' ? 34 : block.kind === 'h2' ? 28 : 27;
+    const maxWidth = block.kind === 'quote' ? 512 - 116 : 512 - 88;
+    const lines = wrapTextLines(ctx, block.text, maxWidth);
+    const spacing = block.kind.startsWith('h') ? 16 : 12;
+    const blockHeight = lines.length * lineHeight + spacing;
+
+    // For multi-line prose/quote blocks that exceed remaining page height, split cleanly at line boundaries
+    const maxLinesPerPage = Math.max(1, Math.floor((maxY - startY - spacing) / lineHeight));
+    if (!block.kind.startsWith('h') && lines.length > maxLinesPerPage) {
+      let lineIdx = 0;
+      while (lineIdx < lines.length) {
+        let availLines = Math.floor((maxY - y - spacing) / lineHeight);
+        if (availLines < 2 && current.length > 0) {
+          pages.push(current);
+          current = [];
+          y = startY;
+          availLines = maxLinesPerPage;
+        }
+        const take = Math.max(1, Math.min(availLines, lines.length - lineIdx));
+        const chunkText = lines.slice(lineIdx, lineIdx + take).join(' ');
+        current.push({ kind: block.kind, text: chunkText });
+        y += take * lineHeight + spacing;
+        lineIdx += take;
+        if (lineIdx < lines.length) {
+          pages.push(current);
+          current = [];
+          y = startY;
+        }
+      }
+      continue;
+    }
+
+    if (y + blockHeight > maxY && current.length > 0) {
+      pages.push(current);
+      current = [];
+      y = startY;
+    }
+    current.push(block);
+    y += blockHeight;
+  }
+
+  if (current.length > 0 || pages.length === 0) {
+    pages.push(current);
   }
   return pages;
 }
@@ -88,18 +255,92 @@ function drawCoverCanvas(params: {
   title: string;
   subtitle?: string;
   author?: string;
+  description?: string;
   editionName: string;
   bgColor: string;
   inkColor: string;
+  coverImage?: HTMLImageElement | null;
+  side?: 'front' | 'back' | 'spine';
 }): HTMLCanvasElement {
+  const side = params.side ?? 'front';
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
+  canvas.width = side === 'spine' ? 140 : 512;
   canvas.height = 768;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
   ctx.fillStyle = params.bgColor;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (
+    side === 'front' &&
+    params.coverImage &&
+    params.coverImage.complete &&
+    params.coverImage.naturalWidth > 0
+  ) {
+    const imgW = params.coverImage.naturalWidth;
+    const imgH = params.coverImage.naturalHeight;
+    const scale = Math.max(canvas.width / imgW, canvas.height / imgH);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    const dx = (canvas.width - drawW) / 2;
+    const dy = (canvas.height - drawH) / 2;
+    ctx.drawImage(params.coverImage, dx, dy, drawW, drawH);
+    return canvas;
+  }
+
+  if (side === 'spine') {
+    ctx.strokeStyle = params.inkColor;
+    ctx.globalAlpha = 0.3;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(10, 18, canvas.width - 20, canvas.height - 36);
+    ctx.globalAlpha = 1;
+
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = params.inkColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 26px Georgia, serif';
+    ctx.fillText(params.title.slice(0, 34), 0, -10);
+    if (params.author) {
+      ctx.globalAlpha = 0.8;
+      ctx.font = '18px Georgia, serif';
+      ctx.fillText(params.author.slice(0, 28), 0, 22);
+    }
+    ctx.restore();
+    return canvas;
+  }
+
+  if (side === 'back') {
+    ctx.strokeStyle = params.inkColor;
+    ctx.globalAlpha = 0.22;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(32, 32, canvas.width - 64, canvas.height - 64);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = params.inkColor;
+    ctx.font = 'bold 26px Georgia, serif';
+    ctx.fillText(params.title.slice(0, 32), 54, 120);
+
+    const blurb =
+      params.description?.trim() ||
+      params.subtitle?.trim() ||
+      'Crafted offline in Universal Creative Studio for print and digital reading.';
+    ctx.globalAlpha = 0.86;
+    ctx.font = '19px Georgia, serif';
+    const blurbLines = wrapTextLines(ctx, blurb, canvas.width - 108);
+    let y = 180;
+    for (const line of blurbLines.slice(0, 12)) {
+      ctx.fillText(line, 54, y);
+      y += 28;
+    }
+    ctx.globalAlpha = 0.7;
+    ctx.font = '600 16px sans-serif';
+    ctx.fillText(params.editionName.toUpperCase().slice(0, 34), 54, canvas.height - 64);
+    return canvas;
+  }
 
   ctx.strokeStyle = params.inkColor;
   ctx.globalAlpha = 0.28;
@@ -112,25 +353,22 @@ function drawCoverCanvas(params: {
   ctx.fillText(params.editionName.toUpperCase().slice(0, 32), 54, 86);
 
   ctx.font = 'bold 40px Georgia, serif';
-  const words = params.title.split(/\s+/);
-  let line = '';
+  const titleLines = wrapTextLines(ctx, params.title, canvas.width - 108);
   let y = 210;
-  for (const w of words) {
-    const candidate = line ? `${line} ${w}` : w;
-    if (ctx.measureText(candidate).width > canvas.width - 108 && line) {
-      ctx.fillText(line, 54, y);
-      y += 48;
-      line = w;
-    } else {
-      line = candidate;
-    }
+  for (const line of titleLines) {
+    ctx.fillText(line, 54, y);
+    y += 48;
   }
-  if (line) ctx.fillText(line, 54, y);
 
   if (params.subtitle) {
     ctx.globalAlpha = 0.82;
     ctx.font = 'italic 22px Georgia, serif';
-    ctx.fillText(params.subtitle.slice(0, 44), 54, y + 44);
+    const subLines = wrapTextLines(ctx, params.subtitle, canvas.width - 108);
+    let sy = y + 12;
+    for (const sl of subLines.slice(0, 3)) {
+      ctx.fillText(sl, 54, sy);
+      sy += 28;
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -141,7 +379,7 @@ function drawCoverCanvas(params: {
 
 function drawPageCanvas(params: {
   title: string;
-  bodyText: string;
+  blocks: StyledBlock[];
   pageNumber: number;
 }): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -156,34 +394,69 @@ function drawPageCanvas(params: {
   ctx.lineWidth = 3;
   ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
 
-  ctx.fillStyle = '#6b7280';
-  ctx.font = '18px Georgia, serif';
-  ctx.fillText(params.title.slice(0, 38), 44, 52);
+  ctx.fillStyle = '#78716c';
+  ctx.font = '15px Georgia, serif';
+  ctx.fillText(params.title.slice(0, 42), 44, 48);
+  ctx.strokeStyle = '#e7e2d8';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(44, 60);
+  ctx.lineTo(canvas.width - 44, 60);
+  ctx.stroke();
 
-  ctx.fillStyle = '#1c1917';
-  ctx.font = '21px Georgia, serif';
-  const words = params.bodyText.split(/\s+/);
-  let line = '';
-  let y = 104;
-  const maxWidth = canvas.width - 88;
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (ctx.measureText(candidate).width > maxWidth && line) {
-      ctx.fillText(line, 44, y);
-      y += 30;
-      line = word;
-      if (y > canvas.height - 72) break;
-    } else {
-      line = candidate;
+  let y = 98;
+  const maxY = canvas.height - 68;
+
+  for (const block of params.blocks) {
+    if (y > maxY) break;
+    if (block.kind === 'hr') {
+      ctx.fillStyle = '#78716c';
+      ctx.font = '22px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⁂', canvas.width / 2, y + 6);
+      ctx.textAlign = 'left';
+      y += 36;
+      continue;
     }
-  }
-  if (line && y <= canvas.height - 72) {
-    ctx.fillText(line, 44, y);
+
+    const isHeading = block.kind.startsWith('h');
+    const isQuote = block.kind === 'quote';
+    ctx.fillStyle = isHeading ? '#111827' : isQuote ? '#44403c' : '#1c1917';
+    ctx.font =
+      block.kind === 'h1'
+        ? 'bold 28px Georgia, serif'
+        : block.kind === 'h2'
+          ? 'bold 22px Georgia, serif'
+          : block.kind === 'h3'
+            ? 'italic 20px Georgia, serif'
+            : isQuote
+              ? 'italic 19px Georgia, serif'
+              : '19px Georgia, serif';
+
+    const leftX = isQuote ? 64 : 44;
+    const maxWidth = isQuote ? canvas.width - 116 : canvas.width - 88;
+    const lineHeight = block.kind === 'h1' ? 34 : block.kind === 'h2' ? 28 : 27;
+    const lines = wrapTextLines(ctx, block.text, maxWidth);
+
+    if (isQuote && lines.length > 0) {
+      ctx.fillStyle = '#c2822a';
+      ctx.fillRect(48, y - 16, 3, lines.length * lineHeight);
+      ctx.fillStyle = '#44403c';
+    }
+
+    for (const line of lines) {
+      if (y > maxY) break;
+      ctx.fillText(line, leftX, y);
+      y += lineHeight;
+    }
+    y += isHeading ? 16 : 12;
   }
 
   ctx.fillStyle = '#78716c';
-  ctx.font = '18px Georgia, serif';
-  ctx.fillText(`p. ${params.pageNumber}`, canvas.width / 2 - 22, canvas.height - 32);
+  ctx.font = '16px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${params.pageNumber}`, canvas.width / 2, canvas.height - 28);
+  ctx.textAlign = 'left';
   return canvas;
 }
 
@@ -196,7 +469,7 @@ function createCurvedPageGeometry(
   const pos = geom.attributes['position'] as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i += 1) {
     const x = pos.getX(i);
-    const norm = (x + width / 2) / width; // 0 at left -> 1 at right
+    const norm = (x + width / 2) / width;
     const zOffset = Math.sin(norm * Math.PI) * curveStrength;
     pos.setZ(i, zOffset);
   }
@@ -212,11 +485,18 @@ export function Preview3DView({
   reducedMotion,
   onReturnTo2DProof,
 }: Preview3DViewProps): React.ReactElement {
-  const [selectedDocId, setSelectedDocId] = useState(documents[0]?.id ?? '');
+  const [selectedDocId, setSelectedDocId] = useState(
+    documents.length > 1 ? '__ALL__' : (documents[0]?.id ?? ''),
+  );
   const [profiles, setProfiles] = useState<EditionProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [docContent, setDocContent] = useState<DocumentContentResult | null>(null);
+  const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
+  const [coverImageEl, setCoverImageEl] = useState<HTMLImageElement | null>(null);
+  const coverImageRef = useRef<HTMLImageElement | null>(null);
+  coverImageRef.current = coverImageEl;
 
+  const [presentationMode, setPresentationMode] = useState<PresentationMode>('open-spread');
   const [currentSpread, setCurrentSpread] = useState(0);
   const [lighting, setLighting] = useState<LightingPreset>('daylight');
   const [webglReady, setWebglReady] = useState(true);
@@ -238,7 +518,9 @@ export function Preview3DView({
 
   const leftMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const rightMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
-  const coverMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const coverFrontMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const coverBackMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const coverSpineMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -248,8 +530,13 @@ export function Preview3DView({
   >(new Map());
 
   useEffect(() => {
-    if (documents.length > 0 && !documents.some((d) => d.id === selectedDocId)) {
-      setSelectedDocId(documents[0]!.id);
+    if (documents.length === 0) {
+      setSelectedDocId('');
+      return;
+    }
+    if (selectedDocId === '__ALL__' && documents.length > 1) return;
+    if (!documents.some((d) => d.id === selectedDocId)) {
+      setSelectedDocId(documents.length > 1 ? '__ALL__' : documents[0]!.id);
     }
   }, [documents, selectedDocId]);
 
@@ -257,13 +544,26 @@ export function Preview3DView({
     try {
       const profileList = await invokeCommand('edition.list', { projectId });
       setProfiles(profileList);
-      const nextProfile =
-        selectedProfileId && profileList.some((p) => p.id === selectedProfileId)
-          ? selectedProfileId
-          : (profileList[0]?.id ?? '');
-      setSelectedProfileId(nextProfile);
+      setSelectedProfileId((prev) =>
+        prev && profileList.some((p) => p.id === prev) ? prev : (profileList[0]?.id ?? ''),
+      );
 
-      if (selectedDocId) {
+      if (selectedDocId === '__ALL__' && documents.length > 0) {
+        const allContents = await Promise.all(
+          documents.map((d) =>
+            invokeCommand('document.getContent', { projectId, documentId: d.id }),
+          ),
+        );
+        const first = allContents[0]!;
+        setDocContent({
+          ...first,
+          title: manifest.title,
+          document: {
+            ...first.document,
+            content: allContents.flatMap((c) => c.document.content),
+          },
+        });
+      } else if (selectedDocId && selectedDocId !== '__ALL__') {
         const content = await invokeCommand('document.getContent', {
           projectId,
           documentId: selectedDocId,
@@ -278,35 +578,72 @@ export function Preview3DView({
         text: err instanceof Error ? err.message : 'Failed to load 3D preview source.',
       });
     }
-  }, [projectId, selectedDocId, selectedProfileId]);
+  }, [projectId, selectedDocId, documents, manifest.title]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
   const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null;
+  const effectiveCoverAssetId = activeProfile?.config.coverAssetId ?? manifest.coverAssetId ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveCoverAssetId) {
+      setCoverDataUrl(null);
+      setCoverImageEl(null);
+      return;
+    }
+    void invokeCommand('asset.readDataUrl', { projectId, assetId: effectiveCoverAssetId })
+      .then((res) => {
+        if (cancelled) return;
+        setCoverDataUrl(res.dataUrl);
+        const img = new window.Image();
+        img.onload = () => {
+          if (!cancelled) setCoverImageEl(img);
+        };
+        img.onerror = () => {
+          if (!cancelled) setCoverImageEl(null);
+        };
+        img.src = res.dataUrl;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCoverDataUrl(null);
+          setCoverImageEl(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, effectiveCoverAssetId]);
+
   const trim = activeProfile
     ? TRIM_MM_PRESETS[activeProfile.config.trimSize]
     : TRIM_MM_PRESETS['6x9-trade'];
 
-  const textPages = useMemo(() => {
-    const plain = docContent ? extractPlainText(docContent.document) : '';
-    return paginatePlainText(plain);
-  }, [docContent]);
+  const styledPages = useMemo(() => {
+    const blocks = collectStyledBlocks(
+      docContent?.document ?? null,
+      docContent?.title ?? manifest.title,
+    );
+    return paginateStyledBlocks(blocks);
+  }, [docContent, manifest.title]);
 
   const geometry = useMemo(
     () =>
       computeBook3DGeometry({
         widthMm: trim.widthMm,
         heightMm: trim.heightMm,
-        pageCount: Math.max(8, textPages.length),
+        pageCount: Math.max(8, styledPages.length),
       }),
-    [trim.widthMm, trim.heightMm, textPages.length],
+    [trim.widthMm, trim.heightMm, styledPages.length],
   );
 
   // Bounded 6-spread GPU texture management with explicit Three.js .dispose()
   const syncSpreadTextures = useCallback(
     (spreadIdx: number) => {
+      if (presentationMode !== 'open-spread') return;
       const win = computeSlidingTextureWindow(spreadIdx, geometry.totalSpreads, 6);
       const keepSet = new Set(win.keep);
       for (const [idx, pair] of textureCacheRef.current.entries()) {
@@ -323,12 +660,12 @@ export function Preview3DView({
           const rightPageNum = idx * 2 + 2;
           const leftCanvas = drawPageCanvas({
             title: manifest.title,
-            bodyText: textPages[leftPageNum - 1] ?? '',
+            blocks: styledPages[leftPageNum - 1] ?? [],
             pageNumber: leftPageNum,
           });
           const rightCanvas = drawPageCanvas({
             title: docContent?.title ?? manifest.title,
-            bodyText: textPages[rightPageNum - 1] ?? '',
+            blocks: styledPages[rightPageNum - 1] ?? [],
             pageNumber: rightPageNum,
           });
           const leftTex = new THREE.CanvasTexture(leftCanvas);
@@ -348,7 +685,7 @@ export function Preview3DView({
       }
       setCachedCount(textureCacheRef.current.size);
     },
-    [geometry.totalSpreads, manifest.title, docContent?.title, textPages],
+    [presentationMode, geometry.totalSpreads, manifest.title, docContent?.title, styledPages],
   );
 
   // Initialize Three.js WebGL Scene, OrbitControls, Book Mesh, Animated Leaf & Disposal
@@ -382,14 +719,18 @@ export function Preview3DView({
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 2.2, 4.6);
+    if (presentationMode === 'closed-standing') {
+      camera.position.set(1.6, 1.15, 3.8);
+    } else {
+      camera.position.set(0, 2.2, 4.6);
+    }
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
-    controls.minDistance = 2.2;
+    controls.minDistance = 2.0;
     controls.maxDistance = 9;
-    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.maxPolarAngle = Math.PI * 0.49;
     controlsRef.current = controls;
 
     const ambient = new THREE.AmbientLight(0xffffff, preset.ambientIntensity);
@@ -405,99 +746,208 @@ export function Preview3DView({
     const pageW = geometry.pageBlockWidthMm / 100;
     const pageH = geometry.pageBlockHeightMm / 100;
     const spineW = geometry.spineWidthMm / 100;
-    const blockThickness = Math.max(0.08, Math.min(0.45, spineW));
+    const blockThickness = Math.max(0.14, Math.min(0.45, spineW));
 
     const bookGroup = new THREE.Group();
     scene.add(bookGroup);
 
-    // Desk shadow plane
-    const stageGeom = new THREE.PlaneGeometry(14, 14);
-    const stageMat = new THREE.ShadowMaterial({ opacity: 0.18 });
-    const stage = new THREE.Mesh(stageGeom, stageMat);
-    stage.rotation.x = -Math.PI / 2;
-    stage.position.y = -blockThickness / 2 - 0.04;
-    stage.receiveShadow = true;
-    scene.add(stage);
+    const frontCanvas = drawCoverCanvas({
+      title: manifest.title,
+      subtitle: manifest.subtitle,
+      author: manifest.author,
+      description: manifest.description,
+      editionName: activeProfile?.name ?? 'Edition',
+      bgColor: preset.coverHex,
+      inkColor: preset.coverInk,
+      coverImage: coverImageRef.current,
+      side: 'front',
+    });
+    const frontTex = new THREE.CanvasTexture(frontCanvas);
+    frontTex.colorSpace = THREE.SRGBColorSpace;
+    const frontMat = new THREE.MeshStandardMaterial({
+      map: frontTex,
+      roughness: 0.48,
+      metalness: 0.08,
+    });
+    coverFrontMatRef.current = frontMat;
 
-    // Hardcover backing board & spine
-    const coverCanvas = drawCoverCanvas({
+    const backCanvas = drawCoverCanvas({
+      title: manifest.title,
+      subtitle: manifest.subtitle,
+      author: manifest.author,
+      description: manifest.description,
+      editionName: activeProfile?.name ?? 'Edition',
+      bgColor: preset.coverHex,
+      inkColor: preset.coverInk,
+      side: 'back',
+    });
+    const backTex = new THREE.CanvasTexture(backCanvas);
+    backTex.colorSpace = THREE.SRGBColorSpace;
+    const backMat = new THREE.MeshStandardMaterial({
+      map: backTex,
+      roughness: 0.55,
+      metalness: 0.08,
+    });
+    coverBackMatRef.current = backMat;
+
+    const spineCanvas = drawCoverCanvas({
       title: manifest.title,
       subtitle: manifest.subtitle,
       author: manifest.author,
       editionName: activeProfile?.name ?? 'Edition',
       bgColor: preset.coverHex,
       inkColor: preset.coverInk,
+      side: 'spine',
     });
-    const coverTex = new THREE.CanvasTexture(coverCanvas);
-    coverTex.colorSpace = THREE.SRGBColorSpace;
-    const coverMat = new THREE.MeshStandardMaterial({
-      map: coverTex,
-      roughness: 0.55,
+    const spineTex = new THREE.CanvasTexture(spineCanvas);
+    spineTex.colorSpace = THREE.SRGBColorSpace;
+    const spineMat = new THREE.MeshStandardMaterial({
+      map: spineTex,
+      roughness: 0.52,
       metalness: 0.08,
     });
-    coverMatRef.current = coverMat;
+    coverSpineMatRef.current = spineMat;
 
-    const coverBoardGeom = new THREE.BoxGeometry(pageW * 2 + spineW + 0.08, 0.03, pageH + 0.08);
-    const coverBoard = new THREE.Mesh(coverBoardGeom, coverMat);
-    coverBoard.position.y = -blockThickness / 2 - 0.015;
-    coverBoard.castShadow = true;
-    bookGroup.add(coverBoard);
+    const disposables: Array<{ dispose: () => void }> = [
+      frontTex,
+      frontMat,
+      backTex,
+      backMat,
+      spineTex,
+      spineMat,
+    ];
 
-    // Solid page blocks (left + right half)
+    // Desk shadow plane
+    const stageGeom = new THREE.PlaneGeometry(14, 14);
+    const stageMat = new THREE.ShadowMaterial({ opacity: 0.18 });
+    const stage = new THREE.Mesh(stageGeom, stageMat);
+    stage.rotation.x = -Math.PI / 2;
+    stage.position.y =
+      presentationMode === 'closed-standing' ? -pageH / 2 - 0.04 : -blockThickness / 2 - 0.04;
+    stage.receiveShadow = true;
+    scene.add(stage);
+    disposables.push(stageGeom, stageMat);
+
     const paperMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.85 });
-    const halfBlockGeom = new THREE.BoxGeometry(pageW, blockThickness, pageH);
-    const leftBlock = new THREE.Mesh(halfBlockGeom, paperMat);
-    leftBlock.position.set(-pageW / 2 - spineW * 0.25, 0, 0);
-    leftBlock.castShadow = true;
-    bookGroup.add(leftBlock);
+    disposables.push(paperMat);
 
-    const rightBlock = new THREE.Mesh(halfBlockGeom, paperMat);
-    rightBlock.position.set(pageW / 2 + spineW * 0.25, 0, 0);
-    rightBlock.castShadow = true;
-    bookGroup.add(rightBlock);
+    if (presentationMode === 'closed-standing') {
+      const boardThick = 0.032;
+      const coverW = pageW + 0.06;
+      const coverH = pageH + 0.08;
+      const totalDepth = blockThickness + boardThick * 2;
 
-    // Open curved spread leaves
-    const leafGeom = createCurvedPageGeometry(pageW, pageH, 0.07);
-    const leftLeafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.72,
-      side: THREE.DoubleSide,
-    });
-    const rightLeafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.72,
-      side: THREE.DoubleSide,
-    });
-    leftMatRef.current = leftLeafMat;
-    rightMatRef.current = rightLeafMat;
+      const frontBoardGeom = new THREE.BoxGeometry(coverW, coverH, boardThick);
+      const frontBoard = new THREE.Mesh(frontBoardGeom, [
+        backMat,
+        spineMat,
+        backMat,
+        backMat,
+        frontMat,
+        backMat,
+      ]);
+      frontBoard.position.set(0.015, 0, blockThickness / 2 + boardThick / 2);
+      frontBoard.castShadow = true;
+      bookGroup.add(frontBoard);
 
-    const leftLeaf = new THREE.Mesh(leafGeom, leftLeafMat);
-    leftLeaf.rotation.x = -Math.PI / 2;
-    leftLeaf.position.set(-pageW / 2 - spineW * 0.25, blockThickness / 2 + 0.005, 0);
-    bookGroup.add(leftLeaf);
+      const backBoardGeom = new THREE.BoxGeometry(coverW, coverH, boardThick);
+      const backBoard = new THREE.Mesh(backBoardGeom, backMat);
+      backBoard.position.set(0.015, 0, -blockThickness / 2 - boardThick / 2);
+      backBoard.castShadow = true;
+      bookGroup.add(backBoard);
 
-    const rightLeaf = new THREE.Mesh(leafGeom, rightLeafMat);
-    rightLeaf.rotation.x = -Math.PI / 2;
-    rightLeaf.position.set(pageW / 2 + spineW * 0.25, blockThickness / 2 + 0.005, 0);
-    bookGroup.add(rightLeaf);
+      const spineBoardGeom = new THREE.BoxGeometry(boardThick, coverH, totalDepth);
+      const spineBoard = new THREE.Mesh(spineBoardGeom, [
+        backMat,
+        spineMat,
+        backMat,
+        backMat,
+        backMat,
+        backMat,
+      ]);
+      spineBoard.position.set(-coverW / 2 + 0.015, 0, 0);
+      spineBoard.castShadow = true;
+      bookGroup.add(spineBoard);
 
-    // Animated turning page pivoted at spine X=0
-    const turnGeom = createCurvedPageGeometry(pageW, pageH, 0.06);
-    turnGeom.translate(pageW / 2, 0, 0);
-    const turnMat = new THREE.MeshStandardMaterial({
-      color: 0xfdfbf7,
-      roughness: 0.75,
-      side: THREE.DoubleSide,
-    });
-    const turningLeaf = new THREE.Mesh(turnGeom, turnMat);
-    turningLeaf.rotation.order = 'YXZ';
-    turningLeaf.rotation.x = -Math.PI / 2;
-    turningLeaf.position.set(0, blockThickness / 2 + 0.01, 0);
-    turningLeaf.visible = false;
-    bookGroup.add(turningLeaf);
-    turningLeafRef.current = turningLeaf;
+      const blockGeom = new THREE.BoxGeometry(pageW - 0.01, pageH, blockThickness);
+      const pageBlock = new THREE.Mesh(blockGeom, paperMat);
+      pageBlock.position.set(0, 0, 0);
+      pageBlock.castShadow = true;
+      bookGroup.add(pageBlock);
 
-    syncSpreadTextures(currentSpread);
+      bookGroup.rotation.y = -0.32;
+      disposables.push(frontBoardGeom, backBoardGeom, spineBoardGeom, blockGeom);
+      leftMatRef.current = null;
+      rightMatRef.current = null;
+      turningLeafRef.current = null;
+    } else {
+      const coverBoardGeom = new THREE.BoxGeometry(pageW * 2 + spineW + 0.08, 0.03, pageH + 0.08);
+      const coverBoard = new THREE.Mesh(coverBoardGeom, backMat);
+      coverBoard.position.y = -blockThickness / 2 - 0.015;
+      coverBoard.castShadow = true;
+      bookGroup.add(coverBoard);
+
+      const halfBlockGeom = new THREE.BoxGeometry(pageW, blockThickness, pageH);
+      const leftBlock = new THREE.Mesh(halfBlockGeom, paperMat);
+      leftBlock.position.set(-pageW / 2 - spineW * 0.25, 0, 0);
+      leftBlock.castShadow = true;
+      bookGroup.add(leftBlock);
+
+      const rightBlock = new THREE.Mesh(halfBlockGeom, paperMat);
+      rightBlock.position.set(pageW / 2 + spineW * 0.25, 0, 0);
+      rightBlock.castShadow = true;
+      bookGroup.add(rightBlock);
+
+      const leafGeom = createCurvedPageGeometry(pageW, pageH, 0.07);
+      const leftLeafMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.72,
+        side: THREE.DoubleSide,
+      });
+      const rightLeafMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.72,
+        side: THREE.DoubleSide,
+      });
+      leftMatRef.current = leftLeafMat;
+      rightMatRef.current = rightLeafMat;
+
+      const leftLeaf = new THREE.Mesh(leafGeom, leftLeafMat);
+      leftLeaf.rotation.x = -Math.PI / 2;
+      leftLeaf.position.set(-pageW / 2 - spineW * 0.25, blockThickness / 2 + 0.005, 0);
+      bookGroup.add(leftLeaf);
+
+      const rightLeaf = new THREE.Mesh(leafGeom, rightLeafMat);
+      rightLeaf.rotation.x = -Math.PI / 2;
+      rightLeaf.position.set(pageW / 2 + spineW * 0.25, blockThickness / 2 + 0.005, 0);
+      bookGroup.add(rightLeaf);
+
+      const turnGeom = createCurvedPageGeometry(pageW, pageH, 0.06);
+      turnGeom.translate(pageW / 2, 0, 0);
+      const turnMat = new THREE.MeshStandardMaterial({
+        color: 0xfdfbf7,
+        roughness: 0.75,
+        side: THREE.DoubleSide,
+      });
+      const turningLeaf = new THREE.Mesh(turnGeom, turnMat);
+      turningLeaf.rotation.order = 'YXZ';
+      turningLeaf.rotation.x = -Math.PI / 2;
+      turningLeaf.position.set(0, blockThickness / 2 + 0.01, 0);
+      turningLeaf.visible = false;
+      bookGroup.add(turningLeaf);
+      turningLeafRef.current = turningLeaf;
+
+      disposables.push(
+        coverBoardGeom,
+        halfBlockGeom,
+        leafGeom,
+        leftLeafMat,
+        rightLeafMat,
+        turnGeom,
+        turnMat,
+      );
+      syncSpreadTextures(currentSpread);
+    }
 
     let rafId = 0;
     const clock = new THREE.Clock();
@@ -536,18 +986,9 @@ export function Preview3DView({
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       controls.dispose();
-      stageGeom.dispose();
-      stageMat.dispose();
-      coverBoardGeom.dispose();
-      coverTex.dispose();
-      coverMat.dispose();
-      halfBlockGeom.dispose();
-      paperMat.dispose();
-      leafGeom.dispose();
-      leftLeafMat.dispose();
-      rightLeafMat.dispose();
-      turnGeom.dispose();
-      turnMat.dispose();
+      for (const d of disposables) {
+        d.dispose();
+      }
       for (const pair of cacheMap.values()) {
         pair.left.dispose();
         pair.right.dispose();
@@ -556,7 +997,9 @@ export function Preview3DView({
       renderer.dispose();
       leftMatRef.current = null;
       rightMatRef.current = null;
-      coverMatRef.current = null;
+      coverFrontMatRef.current = null;
+      coverBackMatRef.current = null;
+      coverSpineMatRef.current = null;
       turningLeafRef.current = null;
       controlsRef.current = null;
       cameraRef.current = null;
@@ -564,12 +1007,14 @@ export function Preview3DView({
     };
   }, [
     reducedMotion,
+    presentationMode,
     geometry.pageBlockWidthMm,
     geometry.pageBlockHeightMm,
     geometry.spineWidthMm,
     manifest.title,
     manifest.subtitle,
     manifest.author,
+    manifest.description,
     activeProfile?.name,
   ]);
 
@@ -586,23 +1031,69 @@ export function Preview3DView({
       keyLightRef.current.color = new THREE.Color(preset.keyHex);
       keyLightRef.current.intensity = preset.keyIntensity;
     }
-    if (coverMatRef.current) {
-      const nextCanvas = drawCoverCanvas({
+    if (coverFrontMatRef.current) {
+      const nextFront = drawCoverCanvas({
+        title: manifest.title,
+        subtitle: manifest.subtitle,
+        author: manifest.author,
+        description: manifest.description,
+        editionName: activeProfile?.name ?? 'Edition',
+        bgColor: preset.coverHex,
+        inkColor: preset.coverInk,
+        coverImage: coverImageEl,
+        side: 'front',
+      });
+      const oldTex = coverFrontMatRef.current.map;
+      const nextTex = new THREE.CanvasTexture(nextFront);
+      nextTex.colorSpace = THREE.SRGBColorSpace;
+      coverFrontMatRef.current.map = nextTex;
+      coverFrontMatRef.current.needsUpdate = true;
+      oldTex?.dispose();
+    }
+    if (coverBackMatRef.current) {
+      const nextBack = drawCoverCanvas({
+        title: manifest.title,
+        subtitle: manifest.subtitle,
+        author: manifest.author,
+        description: manifest.description,
+        editionName: activeProfile?.name ?? 'Edition',
+        bgColor: preset.coverHex,
+        inkColor: preset.coverInk,
+        side: 'back',
+      });
+      const oldTex = coverBackMatRef.current.map;
+      const nextTex = new THREE.CanvasTexture(nextBack);
+      nextTex.colorSpace = THREE.SRGBColorSpace;
+      coverBackMatRef.current.map = nextTex;
+      coverBackMatRef.current.needsUpdate = true;
+      oldTex?.dispose();
+    }
+    if (coverSpineMatRef.current) {
+      const nextSpine = drawCoverCanvas({
         title: manifest.title,
         subtitle: manifest.subtitle,
         author: manifest.author,
         editionName: activeProfile?.name ?? 'Edition',
         bgColor: preset.coverHex,
         inkColor: preset.coverInk,
+        side: 'spine',
       });
-      const oldTex = coverMatRef.current.map;
-      const nextTex = new THREE.CanvasTexture(nextCanvas);
+      const oldTex = coverSpineMatRef.current.map;
+      const nextTex = new THREE.CanvasTexture(nextSpine);
       nextTex.colorSpace = THREE.SRGBColorSpace;
-      coverMatRef.current.map = nextTex;
-      coverMatRef.current.needsUpdate = true;
+      coverSpineMatRef.current.map = nextTex;
+      coverSpineMatRef.current.needsUpdate = true;
       oldTex?.dispose();
     }
-  }, [lighting, manifest.title, manifest.subtitle, manifest.author, activeProfile?.name]);
+  }, [
+    lighting,
+    manifest.title,
+    manifest.subtitle,
+    manifest.author,
+    manifest.description,
+    activeProfile?.name,
+    coverImageEl,
+  ]);
 
   // Sync bounded spread textures whenever spread/content changes
   useEffect(() => {
@@ -628,9 +1119,12 @@ export function Preview3DView({
         title: manifest.title,
         subtitle: manifest.subtitle,
         author: manifest.author,
+        description: manifest.description,
         editionName: activeProfile?.name ?? 'Edition',
         bgColor: LIGHTING_PRESETS[lighting].coverHex,
         inkColor: LIGHTING_PRESETS[lighting].coverInk,
+        coverImage: coverImageEl,
+        side: 'front',
       });
       dataUrl = fallback.toDataURL('image/png');
     }
@@ -658,10 +1152,10 @@ export function Preview3DView({
     <div className="studio-stack" data-testid="preview3d-studio-view">
       <div className="studio-row" style={{ justifyContent: 'space-between' }}>
         <div>
-          <h1 className="studio-hero__title">3D Book Presentation (WebGL)</h1>
+          <h1 className="studio-hero__title">3D Book Presentation</h1>
           <p className="studio-hero__lead">
-            Hardware-accelerated Three.js physical book stage driven by edition trim, spine depth,
-            curled page-turn animation, bounded GPU textures, and promotional PNG capture.
+            Interactive 3D book preview driven by your edition trim, spine depth, cover artwork, and
+            page-turn animation.
           </p>
         </div>
         <div className="studio-row">
@@ -693,6 +1187,27 @@ export function Preview3DView({
         <>
           <div className="studio-toolbar">
             <div className="studio-toolbar__group">
+              <Button
+                size="sm"
+                variant={presentationMode === 'open-spread' ? 'primary' : 'ghost'}
+                onClick={() => setPresentationMode('open-spread')}
+                data-testid="preview3d-mode-open"
+              >
+                <BookOpen size={13} style={{ marginRight: 4 }} />
+                Open Spread
+              </Button>
+              <Button
+                size="sm"
+                variant={presentationMode === 'closed-standing' ? 'primary' : 'ghost'}
+                onClick={() => setPresentationMode('closed-standing')}
+                data-testid="preview3d-mode-closed"
+              >
+                <Book size={13} style={{ marginRight: 4 }} />
+                Closed Book
+              </Button>
+
+              <span className="studio-toolbar__divider" aria-hidden="true" />
+
               <select
                 aria-label="Document for 3D preview"
                 className="ucs-select"
@@ -702,6 +1217,9 @@ export function Preview3DView({
                   setCurrentSpread(0);
                 }}
               >
+                {documents.length > 1 ? (
+                  <option value="__ALL__">All Chapters ({documents.length} docs)</option>
+                ) : null}
                 {documents.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.title}
@@ -738,17 +1256,20 @@ export function Preview3DView({
             </div>
 
             <div className="studio-toolbar__group">
+              {effectiveCoverAssetId ? <Badge tone="success">Cover Art Attached</Badge> : null}
               <Badge tone="neutral">
                 {geometry.coverWidthMm}×{geometry.coverHeightMm}mm · Spine {geometry.spineWidthMm}mm
               </Badge>
-              <Badge tone="neutral">GPU Spreads: {cachedCount}/6</Badge>
+              {presentationMode === 'open-spread' ? (
+                <Badge tone="neutral">GPU Spreads: {cachedCount}/6</Badge>
+              ) : null}
             </div>
           </div>
 
           <div
             data-testid="preview3d-stage"
             style={{
-              height: '440px',
+              height: '460px',
               borderRadius: '12px',
               background: preset.cssBg,
               border: '1px solid var(--ucs-color-border)',
@@ -765,22 +1286,36 @@ export function Preview3DView({
                 style={{ gap: '14px' }}
                 data-testid="preview3d-reduced-motion"
               >
-                <div
-                  style={{
-                    width: '210px',
-                    height: '310px',
-                    background: preset.coverHex,
-                    color: preset.coverInk,
-                    padding: '20px',
-                    borderRadius: '6px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <strong>{manifest.title}</strong>
-                  <span>{manifest.author ?? 'Edition Preview'}</span>
-                </div>
+                {coverDataUrl ? (
+                  <img
+                    src={coverDataUrl}
+                    alt={`${manifest.title} Cover`}
+                    style={{
+                      width: '210px',
+                      height: '315px',
+                      objectFit: 'cover',
+                      borderRadius: '6px',
+                      boxShadow: 'var(--ucs-shadow-lg)',
+                    }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      width: '210px',
+                      height: '310px',
+                      background: preset.coverHex,
+                      color: preset.coverInk,
+                      padding: '20px',
+                      borderRadius: '6px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <strong>{manifest.title}</strong>
+                    <span>{manifest.author ?? 'Edition Preview'}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <canvas
@@ -793,25 +1328,33 @@ export function Preview3DView({
 
           <div className="studio-toolbar">
             <div className="studio-toolbar__group">
-              <Button
-                size="sm"
-                disabled={currentSpread <= 0}
-                onClick={() => handleTurnSpread(-1)}
-                data-testid="preview3d-prev-spread-btn"
-              >
-                ← Prev Spread
-              </Button>
-              <span data-testid="preview3d-spread-indicator" style={{ fontSize: '0.875rem' }}>
-                Spread {currentSpread + 1} / {geometry.totalSpreads}
-              </span>
-              <Button
-                size="sm"
-                disabled={currentSpread >= geometry.totalSpreads - 1}
-                onClick={() => handleTurnSpread(1)}
-                data-testid="preview3d-next-spread-btn"
-              >
-                Next Spread →
-              </Button>
+              {presentationMode === 'open-spread' ? (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={currentSpread <= 0}
+                    onClick={() => handleTurnSpread(-1)}
+                    data-testid="preview3d-prev-spread-btn"
+                  >
+                    ← Prev Spread
+                  </Button>
+                  <span data-testid="preview3d-spread-indicator" style={{ fontSize: '0.875rem' }}>
+                    Spread {currentSpread + 1} / {geometry.totalSpreads}
+                  </span>
+                  <Button
+                    size="sm"
+                    disabled={currentSpread >= geometry.totalSpreads - 1}
+                    onClick={() => handleTurnSpread(1)}
+                    data-testid="preview3d-next-spread-btn"
+                  >
+                    Next Spread →
+                  </Button>
+                </>
+              ) : (
+                <span data-testid="preview3d-spread-indicator" style={{ fontSize: '0.875rem' }}>
+                  Drag to orbit front cover, spine &amp; back cover
+                </span>
+              )}
             </div>
 
             <div className="studio-toolbar__group">
@@ -820,7 +1363,11 @@ export function Preview3DView({
                 variant="ghost"
                 onClick={() => {
                   if (cameraRef.current && controlsRef.current) {
-                    cameraRef.current.position.set(0, 2.2, 4.6);
+                    if (presentationMode === 'closed-standing') {
+                      cameraRef.current.position.set(1.6, 1.15, 3.8);
+                    } else {
+                      cameraRef.current.position.set(0, 2.2, 4.6);
+                    }
                     controlsRef.current.target.set(0, 0, 0);
                     controlsRef.current.update();
                   }

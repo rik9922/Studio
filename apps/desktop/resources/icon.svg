@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF7F0"/>
+      <stop offset="100%" stop-color="#EAE2D0"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS squircle background -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <rect x="84" y="84" width="856" height="856" rx="184" fill="none" stroke="#334155" stroke-width="6"/>
+  <!-- Open editorial book pages -->
+  <path d="M512 310 C430 270, 290 272, 224 316 L224 700 C290 662, 430 664, 512 708 Z" fill="url(#paper)"/>
+  <path d="M512 310 C594 270, 734 272, 800 316 L800 700 C734 662, 594 664, 512 708 Z" fill="#F4EFE4"/>
+  <!-- Book spine shadow -->
+  <rect x="504" y="308" width="16" height="400" fill="#CBD5E1" opacity="0.55"/>
+  <!-- Typography lines on left page -->
+  <rect x="276" y="388" width="168" height="18" rx="9" fill="#94A3B8"/>
+  <rect x="276" y="434" width="184" height="14" rx="7" fill="#CBD5E1"/>
+  <rect x="276" y="468" width="164" height="14" rx="7" fill="#CBD5E1"/>
+  <rect x="276" y="502" width="176" height="14" rx="7" fill="#CBD5E1"/>
+  <rect x="276" y="536" width="132" height="14" rx="7" fill="#CBD5E1"/>
+  <!-- Editorial illustration block on right page -->
+  <rect x="560" y="384" width="184" height="120" rx="14" fill="#1E293B"/>
+  <circle cx="624" cy="436" r="24" fill="url(#accent)"/>
+  <path d="M580 488 L636 440 L682 478 L708 456 L732 488 Z" fill="#475569"/>
+  <rect x="560" y="532" width="184" height="14" rx="7" fill="#CBD5E1"/>
+  <rect x="560" y="566" width="144" height="14" rx="7" fill="#CBD5E1"/>
+  <!-- Golden bookmark ribbon -->
+  <path d="M674 226 L734 226 L734 364 L704 338 L674 364 Z" fill="url(#accent)"/>
+</svg>
