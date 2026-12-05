@@ -5,7 +5,7 @@ export const APP_VERSION = '0.1.0';
 export const IPC_SCHEMA_VERSION = 1;
 export const PROJECT_FORMAT_NAME = 'universal-creative-project' as const;
 export const PROJECT_FORMAT_VERSION = '1.0.0' as const;
-export const PROJECT_DB_SCHEMA_VERSION = 1;
+export const PROJECT_DB_SCHEMA_VERSION = 3;
 export const IPC_CHANNEL_COMMAND = 'ucs:command' as const;
 export const IPC_CHANNEL_EVENT = 'ucs:event' as const;
 

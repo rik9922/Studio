@@ -9,6 +9,77 @@ import {
   SectionKindSchema,
   StarterStructureSchema,
 } from './constants.js';
+import {
+  EditionProfileConfigSchema,
+  EditionTargetSchema,
+  ManuscriptDocumentSchema,
+  RevisionSourceSchema,
+  type ArchiveExportResult,
+  type AssetAuditReport,
+  type AssetRecord,
+  type BackupResult,
+  type DocumentContentResult,
+  type EditionProfile,
+  type ExportJobRecord,
+  type ImportJobRecord,
+  type PagePreviewResult,
+  type PickFileResult,
+  type PickSavePathResult,
+  type PreflightReport,
+  type RevisionSummary,
+  type SearchHit,
+} from './manuscript-schemas.js';
+import {
+  type BibliographyResult,
+  type CitationPreflightReport,
+  type DuplicateSourceGroup,
+  type EditorialGate,
+  ResearchCreateAnnotationPayloadSchema,
+  ResearchCreateSourcePayloadSchema,
+  ResearchDeleteAnnotationPayloadSchema,
+  ResearchDeleteSourcePayloadSchema,
+  ResearchGenerateBibliographyPayloadSchema,
+  ResearchListAnnotationsPayloadSchema,
+  ResearchProjectPayloadSchema,
+  ResearchUpdateSourcePayloadSchema,
+  type ResearchAnnotation,
+  type ResearchSource,
+  ReviewAddCommentPayloadSchema,
+  ReviewCreateSuggestionPayloadSchema,
+  ReviewCreateThreadPayloadSchema,
+  ReviewListForDocumentPayloadSchema,
+  ReviewListGatesPayloadSchema,
+  ReviewResolveSuggestionPayloadSchema,
+  ReviewSetGateStagePayloadSchema,
+  ReviewSetThreadStatusPayloadSchema,
+  type ReviewSuggestion,
+  type ReviewThread,
+} from './research-review-schemas.js';
+import {
+  CompositionCreatePagePayloadSchema,
+  CompositionDeletePagePayloadSchema,
+  CompositionListPagesPayloadSchema,
+  type CompositionPage,
+  CompositionPreflightPayloadSchema,
+  type CompositionPreflightReport,
+  CompositionSaveFramesPayloadSchema,
+  CompositionUpdatePagePayloadSchema,
+} from './composition-schemas.js';
+import {
+  type ExtensionInspectionResult,
+  ExtensionsInspectPayloadSchema,
+  ExtensionsInstallLocalPayloadSchema,
+  ExtensionsSetEnabledPayloadSchema,
+  ExtensionsUninstallPayloadSchema,
+  type InstalledExtensionRecord,
+  type SyncConfig,
+  SyncConfigurePayloadSchema,
+  type SyncConflictRecord,
+  SyncExportAuditLogPayloadSchema,
+  SyncProjectPayloadSchema,
+  SyncResolveConflictPayloadSchema,
+  type SyncRunResult,
+} from './extensions-sync-schemas.js';
 
 const SemVerStringSchema = z
   .string()
@@ -70,7 +141,23 @@ export const WorkspaceLayoutSchema = z.object({
   rightPanelOpen: z.boolean().default(true),
   rightPanelWidth: z.number().int().min(220).max(520).default(290),
   focusMode: z.boolean().default(false),
-  activeNavSection: z.enum(['documents', 'overview', 'package']).default('documents'),
+  activeNavSection: z
+    .enum([
+      'documents',
+      'overview',
+      'package',
+      'assets',
+      'search',
+      'import',
+      'publish',
+      'composition',
+      'preview3d',
+      'research',
+      'review',
+      'extensions',
+      'sync',
+    ])
+    .default('documents'),
   openTabIds: z.array(z.string().min(1).max(128)).max(32).default([]),
   activeTabId: z.string().min(1).max(128).nullable().default(null),
 });
@@ -233,7 +320,22 @@ export const DomainEventSchema = z.object({
     'DocumentCreated',
     'DocumentUpdated',
     'DocumentDeleted',
+    'DocumentContentSaved',
+    'RevisionCreated',
+    'RevisionRestored',
+    'AssetImported',
+    'AssetDeleted',
+    'BackupCreated',
+    'ArchiveExported',
+    'ProjectImported',
+    'EditionProfileSaved',
+    'ExportCompleted',
     'WorkspaceLayoutSaved',
+    'ResearchUpdated',
+    'ReviewUpdated',
+    'CompositionUpdated',
+    'ExtensionUpdated',
+    'SyncUpdated',
   ]),
   aggregateId: z.string().min(1),
   aggregateRevision: z.number().int().nonnegative(),
@@ -393,6 +495,236 @@ export const SectionCreatePayloadSchema = z
   })
   .strict();
 
+export const SectionUpdatePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    sectionId: z.string().min(1).max(128),
+    title: z.string().trim().min(1).max(200).optional(),
+    kind: SectionKindSchema.optional(),
+    moveDirection: z.enum(['up', 'down']).optional(),
+  })
+  .strict();
+
+export const SectionDeletePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    sectionId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const WorkspacePickFilePayloadSchema = z
+  .object({
+    title: z.string().min(1).max(120).optional(),
+    defaultPath: z.string().min(1).max(1024).optional(),
+    filters: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(80),
+          extensions: z.array(z.string().min(1).max(20)).min(1),
+        }),
+      )
+      .optional(),
+  })
+  .strict();
+
+export const WorkspacePickSavePathPayloadSchema = z
+  .object({
+    title: z.string().min(1).max(120).optional(),
+    defaultPath: z.string().min(1).max(1024).optional(),
+    filters: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(80),
+          extensions: z.array(z.string().min(1).max(20)).min(1),
+        }),
+      )
+      .optional(),
+  })
+  .strict();
+
+export const DocumentGetContentPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const DocumentSaveContentPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    document: ManuscriptDocumentSchema,
+    createRevision: z.boolean().optional(),
+    revisionSource: RevisionSourceSchema.optional(),
+  })
+  .strict();
+
+export const DocumentSearchPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    query: z.string().trim().min(1).max(500),
+    limit: z.number().int().min(1).max(100).default(30),
+  })
+  .strict();
+
+export const RevisionListPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const RevisionCreatePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    source: RevisionSourceSchema.default('manual'),
+  })
+  .strict();
+
+export const RevisionRestorePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    revisionId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const AssetListPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const AssetImportPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    sourcePath: z.string().min(1).max(2048),
+  })
+  .strict();
+
+export const AssetReadDataUrlPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    assetId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const AssetAuditPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const AssetDeletePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    assetId: z.string().min(1).max(128),
+    force: z.boolean().optional(),
+  })
+  .strict();
+
+export const BackupCreatePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    destinationPath: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const BackupExportArchivePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    destinationPath: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const BackupRestoreArchivePayloadSchema = z
+  .object({
+    archivePath: z.string().min(1).max(2048),
+    destinationParentDirectory: z.string().min(1).max(2048).optional(),
+    newTitle: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const ImportFilePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    sourcePath: z.string().min(1).max(2048),
+    title: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const ImportListJobsPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const EditionListPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const EditionCreatePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(120),
+    target: EditionTargetSchema.default('both'),
+    config: EditionProfileConfigSchema.partial().default({}),
+  })
+  .strict();
+
+export const EditionUpdatePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    profileId: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(120).optional(),
+    target: EditionTargetSchema.optional(),
+    config: EditionProfileConfigSchema.partial().optional(),
+  })
+  .strict();
+
+export const EditionDeletePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    profileId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const PublishPreflightPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    editionProfileId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const PublishPreviewPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    editionProfileId: z.string().min(1).max(128),
+  })
+  .strict();
+
+export const PublishExportPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    documentId: z.string().min(1).max(128),
+    editionProfileId: z.string().min(1).max(128),
+    outputPath: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const PublishListJobsPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+  })
+  .strict();
+
 export const COMMAND_PAYLOAD_SCHEMAS = {
   'workspace.getState': EmptyPayloadSchema,
   'workspace.completeSetup': WorkspaceCompleteSetupPayloadSchema,
@@ -403,6 +735,8 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'workspace.listRecents': EmptyPayloadSchema,
   'workspace.removeRecent': WorkspaceRemoveRecentPayloadSchema,
   'workspace.pickDirectory': WorkspacePickDirectoryPayloadSchema,
+  'workspace.pickFile': WorkspacePickFilePayloadSchema,
+  'workspace.pickSavePath': WorkspacePickSavePathPayloadSchema,
   'workspace.runEnvironmentCheck': EmptyPayloadSchema,
   'project.create': ProjectCreatePayloadSchema,
   'project.open': ProjectOpenPayloadSchema,
@@ -417,6 +751,73 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'document.rename': DocumentRenamePayloadSchema,
   'document.delete': DocumentDeletePayloadSchema,
   'document.createSection': SectionCreatePayloadSchema,
+  'document.updateSection': SectionUpdatePayloadSchema,
+  'document.deleteSection': SectionDeletePayloadSchema,
+  'document.getContent': DocumentGetContentPayloadSchema,
+  'document.saveContent': DocumentSaveContentPayloadSchema,
+  'document.search': DocumentSearchPayloadSchema,
+  'revision.list': RevisionListPayloadSchema,
+  'revision.create': RevisionCreatePayloadSchema,
+  'revision.restore': RevisionRestorePayloadSchema,
+  'asset.list': AssetListPayloadSchema,
+  'asset.import': AssetImportPayloadSchema,
+  'asset.readDataUrl': AssetReadDataUrlPayloadSchema,
+  'asset.audit': AssetAuditPayloadSchema,
+  'asset.delete': AssetDeletePayloadSchema,
+  'backup.create': BackupCreatePayloadSchema,
+  'backup.exportArchive': BackupExportArchivePayloadSchema,
+  'backup.restoreArchive': BackupRestoreArchivePayloadSchema,
+  'import.markdown': ImportFilePayloadSchema,
+  'import.docx': ImportFilePayloadSchema,
+  'import.listJobs': ImportListJobsPayloadSchema,
+  'edition.list': EditionListPayloadSchema,
+  'edition.create': EditionCreatePayloadSchema,
+  'edition.update': EditionUpdatePayloadSchema,
+  'edition.delete': EditionDeletePayloadSchema,
+  'publish.preflight': PublishPreflightPayloadSchema,
+  'publish.preview': PublishPreviewPayloadSchema,
+  'publish.exportPdf': PublishExportPayloadSchema,
+  'publish.exportEpub': PublishExportPayloadSchema,
+  'publish.exportHtml': PublishExportPayloadSchema,
+  'publish.exportMarkdown': PublishExportPayloadSchema,
+  'publish.exportDocx': PublishExportPayloadSchema,
+  'publish.listJobs': PublishListJobsPayloadSchema,
+  'composition.listPages': CompositionListPagesPayloadSchema,
+  'composition.createPage': CompositionCreatePagePayloadSchema,
+  'composition.updatePage': CompositionUpdatePagePayloadSchema,
+  'composition.deletePage': CompositionDeletePagePayloadSchema,
+  'composition.saveFrames': CompositionSaveFramesPayloadSchema,
+  'composition.preflight': CompositionPreflightPayloadSchema,
+  'research.listSources': ResearchProjectPayloadSchema,
+  'research.createSource': ResearchCreateSourcePayloadSchema,
+  'research.updateSource': ResearchUpdateSourcePayloadSchema,
+  'research.deleteSource': ResearchDeleteSourcePayloadSchema,
+  'research.listAnnotations': ResearchListAnnotationsPayloadSchema,
+  'research.createAnnotation': ResearchCreateAnnotationPayloadSchema,
+  'research.deleteAnnotation': ResearchDeleteAnnotationPayloadSchema,
+  'research.detectDuplicates': ResearchProjectPayloadSchema,
+  'research.generateBibliography': ResearchGenerateBibliographyPayloadSchema,
+  'research.preflight': ResearchProjectPayloadSchema,
+  'review.listThreads': ReviewListForDocumentPayloadSchema,
+  'review.createThread': ReviewCreateThreadPayloadSchema,
+  'review.addComment': ReviewAddCommentPayloadSchema,
+  'review.setThreadStatus': ReviewSetThreadStatusPayloadSchema,
+  'review.listSuggestions': ReviewListForDocumentPayloadSchema,
+  'review.createSuggestion': ReviewCreateSuggestionPayloadSchema,
+  'review.resolveSuggestion': ReviewResolveSuggestionPayloadSchema,
+  'review.listGates': ReviewListGatesPayloadSchema,
+  'review.setGateStage': ReviewSetGateStagePayloadSchema,
+  'extensions.list': EmptyPayloadSchema,
+  'extensions.inspectPackage': ExtensionsInspectPayloadSchema,
+  'extensions.installLocal': ExtensionsInstallLocalPayloadSchema,
+  'extensions.setEnabled': ExtensionsSetEnabledPayloadSchema,
+  'extensions.uninstall': ExtensionsUninstallPayloadSchema,
+  'sync.getStatus': SyncProjectPayloadSchema,
+  'sync.configure': SyncConfigurePayloadSchema,
+  'sync.runNow': SyncProjectPayloadSchema,
+  'sync.listConflicts': SyncProjectPayloadSchema,
+  'sync.resolveConflict': SyncResolveConflictPayloadSchema,
+  'sync.exportAuditLog': SyncExportAuditLogPayloadSchema,
   'diagnostics.getSummary': EmptyPayloadSchema,
 } as const;
 
@@ -450,6 +851,8 @@ export interface CommandResultMap {
   'workspace.listRecents': RecentProjectEntry[];
   'workspace.removeRecent': { removed: boolean };
   'workspace.pickDirectory': PickDirectoryResult;
+  'workspace.pickFile': PickFileResult;
+  'workspace.pickSavePath': PickSavePathResult;
   'workspace.runEnvironmentCheck': EnvironmentCheck;
   'project.create': OpenedProject;
   'project.open': OpenedProject;
@@ -468,6 +871,79 @@ export interface CommandResultMap {
   'document.rename': DocumentSummary;
   'document.delete': { deleted: boolean };
   'document.createSection': SectionSummary;
+  'document.updateSection': SectionSummary[];
+  'document.deleteSection': { deleted: boolean };
+  'document.getContent': DocumentContentResult;
+  'document.saveContent': DocumentContentResult;
+  'document.search': SearchHit[];
+  'revision.list': RevisionSummary[];
+  'revision.create': RevisionSummary;
+  'revision.restore': DocumentContentResult;
+  'asset.list': AssetRecord[];
+  'asset.import': AssetRecord;
+  'asset.readDataUrl': { dataUrl: string; mimeType: string };
+  'asset.audit': AssetAuditReport;
+  'asset.delete': { deleted: boolean };
+  'backup.create': BackupResult;
+  'backup.exportArchive': ArchiveExportResult;
+  'backup.restoreArchive': OpenedProject;
+  'import.markdown': { job: ImportJobRecord; document: DocumentSummary };
+  'import.docx': { job: ImportJobRecord; document: DocumentSummary };
+  'import.listJobs': ImportJobRecord[];
+  'edition.list': EditionProfile[];
+  'edition.create': EditionProfile;
+  'edition.update': EditionProfile;
+  'edition.delete': { deleted: boolean };
+  'publish.preflight': PreflightReport;
+  'publish.preview': PagePreviewResult;
+  'publish.exportPdf': ExportJobRecord;
+  'publish.exportEpub': ExportJobRecord;
+  'publish.exportHtml': ExportJobRecord;
+  'publish.exportMarkdown': ExportJobRecord;
+  'publish.exportDocx': ExportJobRecord;
+  'publish.listJobs': ExportJobRecord[];
+  'composition.listPages': CompositionPage[];
+  'composition.createPage': CompositionPage;
+  'composition.updatePage': CompositionPage;
+  'composition.deletePage': { deleted: boolean };
+  'composition.saveFrames': CompositionPage;
+  'composition.preflight': CompositionPreflightReport;
+  'research.listSources': ResearchSource[];
+  'research.createSource': ResearchSource;
+  'research.updateSource': ResearchSource;
+  'research.deleteSource': { deleted: boolean };
+  'research.listAnnotations': ResearchAnnotation[];
+  'research.createAnnotation': ResearchAnnotation;
+  'research.deleteAnnotation': { deleted: boolean };
+  'research.detectDuplicates': DuplicateSourceGroup[];
+  'research.generateBibliography': BibliographyResult;
+  'research.preflight': CitationPreflightReport;
+  'review.listThreads': ReviewThread[];
+  'review.createThread': ReviewThread;
+  'review.addComment': ReviewThread;
+  'review.setThreadStatus': ReviewThread;
+  'review.listSuggestions': ReviewSuggestion[];
+  'review.createSuggestion': ReviewSuggestion;
+  'review.resolveSuggestion': {
+    suggestion: ReviewSuggestion;
+    updatedDocument?: DocumentContentResult;
+  };
+  'review.listGates': EditorialGate[];
+  'review.setGateStage': EditorialGate;
+  'extensions.list': InstalledExtensionRecord[];
+  'extensions.inspectPackage': ExtensionInspectionResult;
+  'extensions.installLocal': InstalledExtensionRecord;
+  'extensions.setEnabled': InstalledExtensionRecord;
+  'extensions.uninstall': { uninstalled: boolean };
+  'sync.getStatus': SyncConfig;
+  'sync.configure': SyncConfig;
+  'sync.runNow': SyncRunResult;
+  'sync.listConflicts': SyncConflictRecord[];
+  'sync.resolveConflict': {
+    conflict: SyncConflictRecord;
+    updatedDocument?: DocumentContentResult;
+  };
+  'sync.exportAuditLog': { auditPath: string; conflictCount: number };
   'diagnostics.getSummary': DiagnosticsSummary;
 }
 

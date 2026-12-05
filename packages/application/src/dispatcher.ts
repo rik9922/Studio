@@ -153,6 +153,10 @@ export class CommandDispatcher {
         );
       case 'workspace.pickDirectory':
         return this.service.pickDirectory(payload as CommandPayloadMap['workspace.pickDirectory']);
+      case 'workspace.pickFile':
+        return this.service.pickFile(payload as CommandPayloadMap['workspace.pickFile']);
+      case 'workspace.pickSavePath':
+        return this.service.pickSavePath(payload as CommandPayloadMap['workspace.pickSavePath']);
       case 'workspace.runEnvironmentCheck':
         return this.service.runEnvironmentCheck();
       case 'project.create':
@@ -216,6 +220,290 @@ export class CommandDispatcher {
       case 'document.createSection':
         return this.service.createSection(
           payload as CommandPayloadMap['document.createSection'],
+          correlationId,
+        );
+      case 'document.updateSection':
+        return this.service.updateSection(
+          payload as CommandPayloadMap['document.updateSection'],
+          correlationId,
+        );
+      case 'document.deleteSection':
+        return this.service.deleteSection(
+          payload as CommandPayloadMap['document.deleteSection'],
+          correlationId,
+        );
+      case 'document.getContent':
+        return this.service.getDocumentContent(payload as CommandPayloadMap['document.getContent']);
+      case 'document.saveContent':
+        return this.service.saveDocumentContent(
+          payload as CommandPayloadMap['document.saveContent'],
+          correlationId,
+        );
+      case 'document.search':
+        return this.service.searchDocuments(payload as CommandPayloadMap['document.search']);
+      case 'revision.list':
+        return this.service.listRevisions(payload as CommandPayloadMap['revision.list']);
+      case 'revision.create':
+        return this.service.createRevision(
+          payload as CommandPayloadMap['revision.create'],
+          correlationId,
+        );
+      case 'revision.restore':
+        return this.service.restoreRevision(
+          payload as CommandPayloadMap['revision.restore'],
+          correlationId,
+        );
+      case 'asset.list':
+        return this.service.listAssets((payload as CommandPayloadMap['asset.list']).projectId);
+      case 'asset.import':
+        return this.service.importAsset(
+          payload as CommandPayloadMap['asset.import'],
+          correlationId,
+        );
+      case 'asset.readDataUrl':
+        return this.service.readAssetDataUrl(payload as CommandPayloadMap['asset.readDataUrl']);
+      case 'asset.audit':
+        return this.service.auditAssets((payload as CommandPayloadMap['asset.audit']).projectId);
+      case 'asset.delete':
+        return this.service.deleteAsset(
+          payload as CommandPayloadMap['asset.delete'],
+          correlationId,
+        );
+      case 'backup.create':
+        return this.service.createBackup(
+          payload as CommandPayloadMap['backup.create'],
+          correlationId,
+        );
+      case 'backup.exportArchive':
+        return this.service.exportArchive(
+          payload as CommandPayloadMap['backup.exportArchive'],
+          correlationId,
+        );
+      case 'backup.restoreArchive':
+        return this.service.restoreArchive(
+          payload as CommandPayloadMap['backup.restoreArchive'],
+          correlationId,
+        );
+      case 'import.markdown':
+        return this.service.importMarkdown(
+          payload as CommandPayloadMap['import.markdown'],
+          correlationId,
+        );
+      case 'import.docx':
+        return this.service.importDocx(payload as CommandPayloadMap['import.docx'], correlationId);
+      case 'import.listJobs':
+        return this.service.listImportJobs(
+          (payload as CommandPayloadMap['import.listJobs']).projectId,
+        );
+      case 'edition.list':
+        return this.service.listEditionProfiles(
+          (payload as CommandPayloadMap['edition.list']).projectId,
+        );
+      case 'edition.create':
+        return this.service.createEditionProfile(
+          payload as CommandPayloadMap['edition.create'],
+          correlationId,
+        );
+      case 'edition.update':
+        return this.service.updateEditionProfile(
+          payload as CommandPayloadMap['edition.update'],
+          correlationId,
+        );
+      case 'edition.delete':
+        return this.service.deleteEditionProfile(payload as CommandPayloadMap['edition.delete']);
+      case 'publish.preflight':
+        return this.service.runPreflight(payload as CommandPayloadMap['publish.preflight']);
+      case 'publish.preview':
+        return this.service.generatePagePreview(payload as CommandPayloadMap['publish.preview']);
+      case 'publish.exportPdf':
+        return this.service.exportPdf(
+          payload as CommandPayloadMap['publish.exportPdf'],
+          correlationId,
+        );
+      case 'publish.exportEpub':
+        return this.service.exportEpub(
+          payload as CommandPayloadMap['publish.exportEpub'],
+          correlationId,
+        );
+      case 'publish.exportHtml':
+        return this.service.exportHtml(
+          payload as CommandPayloadMap['publish.exportHtml'],
+          correlationId,
+        );
+      case 'publish.exportMarkdown':
+        return this.service.exportMarkdown(
+          payload as CommandPayloadMap['publish.exportMarkdown'],
+          correlationId,
+        );
+      case 'publish.exportDocx':
+        return this.service.exportDocx(
+          payload as CommandPayloadMap['publish.exportDocx'],
+          correlationId,
+        );
+      case 'publish.listJobs':
+        return this.service.listExportJobs(
+          (payload as CommandPayloadMap['publish.listJobs']).projectId,
+        );
+      case 'composition.listPages':
+        return this.service.listCompositionPages(
+          (payload as CommandPayloadMap['composition.listPages']).projectId,
+        );
+      case 'composition.createPage':
+        return this.service.createCompositionPage(
+          payload as CommandPayloadMap['composition.createPage'],
+          correlationId,
+        );
+      case 'composition.updatePage':
+        return this.service.updateCompositionPage(
+          payload as CommandPayloadMap['composition.updatePage'],
+          correlationId,
+        );
+      case 'composition.deletePage':
+        return this.service.deleteCompositionPage(
+          payload as CommandPayloadMap['composition.deletePage'],
+          correlationId,
+        );
+      case 'composition.saveFrames':
+        return this.service.saveCompositionFrames(
+          payload as CommandPayloadMap['composition.saveFrames'],
+          correlationId,
+        );
+      case 'composition.preflight':
+        return this.service.runCompositionPreflight(
+          (payload as CommandPayloadMap['composition.preflight']).projectId,
+        );
+      case 'research.listSources':
+        return this.service.listResearchSources(
+          (payload as CommandPayloadMap['research.listSources']).projectId,
+        );
+      case 'research.createSource':
+        return this.service.createResearchSource(
+          payload as CommandPayloadMap['research.createSource'],
+          correlationId,
+        );
+      case 'research.updateSource':
+        return this.service.updateResearchSource(
+          payload as CommandPayloadMap['research.updateSource'],
+          correlationId,
+        );
+      case 'research.deleteSource':
+        return this.service.deleteResearchSource(
+          payload as CommandPayloadMap['research.deleteSource'],
+          correlationId,
+        );
+      case 'research.listAnnotations':
+        return this.service.listResearchAnnotations(
+          payload as CommandPayloadMap['research.listAnnotations'],
+        );
+      case 'research.createAnnotation':
+        return this.service.createResearchAnnotation(
+          payload as CommandPayloadMap['research.createAnnotation'],
+          correlationId,
+        );
+      case 'research.deleteAnnotation':
+        return this.service.deleteResearchAnnotation(
+          payload as CommandPayloadMap['research.deleteAnnotation'],
+          correlationId,
+        );
+      case 'research.detectDuplicates':
+        return this.service.detectDuplicateResearchSources(
+          (payload as CommandPayloadMap['research.detectDuplicates']).projectId,
+        );
+      case 'research.generateBibliography':
+        return this.service.generateResearchBibliography(
+          payload as CommandPayloadMap['research.generateBibliography'],
+        );
+      case 'research.preflight':
+        return this.service.runCitationPreflight(
+          (payload as CommandPayloadMap['research.preflight']).projectId,
+        );
+      case 'review.listThreads':
+        return this.service.listReviewThreads(payload as CommandPayloadMap['review.listThreads']);
+      case 'review.createThread':
+        return this.service.createReviewThread(
+          payload as CommandPayloadMap['review.createThread'],
+          correlationId,
+        );
+      case 'review.addComment':
+        return this.service.addReviewComment(
+          payload as CommandPayloadMap['review.addComment'],
+          correlationId,
+        );
+      case 'review.setThreadStatus':
+        return this.service.setReviewThreadStatus(
+          payload as CommandPayloadMap['review.setThreadStatus'],
+          correlationId,
+        );
+      case 'review.listSuggestions':
+        return this.service.listReviewSuggestions(
+          payload as CommandPayloadMap['review.listSuggestions'],
+        );
+      case 'review.createSuggestion':
+        return this.service.createReviewSuggestion(
+          payload as CommandPayloadMap['review.createSuggestion'],
+          correlationId,
+        );
+      case 'review.resolveSuggestion':
+        return this.service.resolveReviewSuggestion(
+          payload as CommandPayloadMap['review.resolveSuggestion'],
+          correlationId,
+        );
+      case 'review.listGates':
+        return this.service.listEditorialGates(
+          (payload as CommandPayloadMap['review.listGates']).projectId,
+        );
+      case 'review.setGateStage':
+        return this.service.setEditorialGateStage(
+          payload as CommandPayloadMap['review.setGateStage'],
+          correlationId,
+        );
+      case 'extensions.list':
+        return this.service.listExtensions();
+      case 'extensions.inspectPackage':
+        return this.service.inspectExtensionPackage(
+          payload as CommandPayloadMap['extensions.inspectPackage'],
+        );
+      case 'extensions.installLocal':
+        return this.service.installLocalExtension(
+          payload as CommandPayloadMap['extensions.installLocal'],
+          correlationId,
+        );
+      case 'extensions.setEnabled':
+        return this.service.setExtensionEnabled(
+          payload as CommandPayloadMap['extensions.setEnabled'],
+          correlationId,
+        );
+      case 'extensions.uninstall':
+        return this.service.uninstallExtension(
+          payload as CommandPayloadMap['extensions.uninstall'],
+          correlationId,
+        );
+      case 'sync.getStatus':
+        return this.service.getSyncStatus(
+          (payload as CommandPayloadMap['sync.getStatus']).projectId,
+        );
+      case 'sync.configure':
+        return this.service.configureSync(
+          payload as CommandPayloadMap['sync.configure'],
+          correlationId,
+        );
+      case 'sync.runNow':
+        return this.service.runSyncNow(
+          (payload as CommandPayloadMap['sync.runNow']).projectId,
+          correlationId,
+        );
+      case 'sync.listConflicts':
+        return this.service.listSyncConflicts(
+          (payload as CommandPayloadMap['sync.listConflicts']).projectId,
+        );
+      case 'sync.resolveConflict':
+        return this.service.resolveSyncConflict(
+          payload as CommandPayloadMap['sync.resolveConflict'],
+          correlationId,
+        );
+      case 'sync.exportAuditLog':
+        return this.service.exportSyncAuditLog(
+          payload as CommandPayloadMap['sync.exportAuditLog'],
           correlationId,
         );
       case 'diagnostics.getSummary':

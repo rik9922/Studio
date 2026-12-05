@@ -1,0 +1,160 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron } from 'playwright-core';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const desktopRoot = path.resolve(__dirname, '../..');
+const require = createRequire(import.meta.url);
+const electronExecutablePath = require('electron') as string;
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Electron App)', () => {
+  it('verifies 3D Book Preview, Extension inspection/install/uninstall, and Local Shared Folder Sync in the UI', async () => {
+    const userDataDir = makeTempDir('ucs-waves-cde-e2e-');
+    const fixturesDir = makeTempDir('ucs-waves-cde-fixtures-');
+    const syncDir = path.join(fixturesDir, 'SyncMirror');
+    fs.mkdirSync(syncDir, { recursive: true });
+
+    const pluginDir = path.join(fixturesDir, 'sample-exporter-plugin');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'plugin.js'), 'export const name = "Sample";\n');
+    fs.writeFileSync(
+      path.join(pluginDir, 'manifest.json'),
+      JSON.stringify({
+        id: 'ucs.sample-theme-helper',
+        name: 'Sample Export Helper',
+        version: '1.0.0',
+        apiVersion: '1.0',
+        description: 'Fixture plugin for E2E verification.',
+        author: 'Studio E2E',
+        entryPoint: 'plugin.js',
+        permissions: ['read-manuscript'],
+        capabilities: ['helper'],
+      }),
+    );
+
+    const mainEntry = path.join(desktopRoot, 'dist/main/index.cjs');
+    expect(fs.existsSync(mainEntry)).toBe(true);
+
+    const launchEnv = { ...process.env, UCS_USER_DATA_DIR: userDataDir };
+    delete launchEnv['ELECTRON_RUN_AS_NODE'];
+
+    const app = await electron.launch({
+      executablePath: electronExecutablePath,
+      args: [mainEntry],
+      env: launchEnv,
+    });
+
+    try {
+      const page = await app.firstWindow();
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      // 1. Setup -> Home -> Create Project
+      await page.waitForSelector('[data-testid="welcome-view"]', { timeout: 15000 });
+      await page.getByTestId('welcome-continue-btn').click();
+      await page.waitForSelector('[data-testid="home-view"]');
+
+      await page.getByTestId('home-new-project-btn').click();
+      await page.waitForSelector('[data-testid="new-project-dialog"]');
+      await page.getByTestId('new-project-title').fill('Full Platform Volume');
+      await page.getByTestId('new-project-submit').click();
+      await page.waitForSelector('[data-testid="workspace-view"]');
+
+      // 2. Write content
+      const editor = page.getByTestId('manuscript-prosemirror-editor');
+      await editor.waitFor({ state: 'visible' });
+      await editor.click();
+      await page.keyboard.type('Sample chapter prose for 3D spread preview and sync verification.');
+      await page.getByTestId('toolbar-save-revision-btn').click();
+      await page.waitForSelector('[data-testid="inspector-revisions-list"]');
+
+      // 3. 3D Book Preview -> lighting + return to 2D proof
+      await page.getByTestId('nav-preview3d-btn').click();
+      await page.waitForSelector('[data-testid="preview3d-studio-view"]');
+      await page.getByTestId('preview3d-lighting-select').selectOption('warm-editorial');
+      expect(await page.getByTestId('preview3d-spread-indicator').textContent()).toContain(
+        'Spread 1',
+      );
+
+      await page.getByTestId('preview3d-return-2d-btn').click();
+      await page.waitForSelector('[data-testid="publish-studio-view"]');
+
+      // 4. Extensions Manager -> inspect -> approve permission -> install -> disable -> uninstall
+      await page.getByTestId('nav-extensions-btn').click();
+      await page.waitForSelector('[data-testid="extensions-studio-view"]');
+      await page.getByTestId('extensions-path-input').fill(pluginDir);
+      await page.getByTestId('extensions-inspect-btn').click();
+      await page.waitForSelector('[data-testid="extensions-inspection-panel"]');
+
+      await page.getByTestId('perm-check-read-manuscript').check();
+      await page.getByTestId('extensions-install-btn').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="extensions-installed-list"]')?.textContent ?? ''
+        ).includes('Sample Export Helper'),
+      );
+
+      await page.getByTestId('toggle-ext-ucs.sample-theme-helper').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="extensions-installed-list"]')?.textContent ?? ''
+        ).includes('Disabled'),
+      );
+
+      await page.getByTestId('uninstall-ext-ucs.sample-theme-helper').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="extensions-installed-list"]')?.textContent ?? ''
+        ).includes('No extensions installed'),
+      );
+
+      // 5. Optional Sync & Conflicts -> configure local-folder-sync -> Sync Now -> Export Audit Log
+      await page.getByTestId('nav-sync-btn').click();
+      await page.waitForSelector('[data-testid="sync-studio-view"]');
+      await page.getByTestId('sync-mode-select').selectOption('local-folder-sync');
+      await page.getByTestId('sync-target-input').fill(syncDir);
+      await page.getByTestId('sync-save-config-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="sync-status-banner"]')?.textContent ?? '').includes(
+          'Sync configuration saved',
+        ),
+      );
+
+      await page.getByTestId('sync-run-now-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="sync-status-banner"]')?.textContent ?? '').includes(
+          '1 pushed',
+        ),
+      );
+
+      await page.getByTestId('sync-export-audit-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="sync-status-banner"]')?.textContent ?? '').includes(
+          'Exported sync audit log',
+        ),
+      );
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+});

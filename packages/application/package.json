@@ -18,10 +18,10 @@
   "dependencies": {
     "@ucs/contracts": "workspace:*",
     "@ucs/domain": "workspace:*",
+    "@ucs/project-format": "workspace:*",
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@ucs/persistence-sqlite": "workspace:*",
-    "@ucs/project-format": "workspace:*"
+    "@ucs/persistence-sqlite": "workspace:*"
   }
 }

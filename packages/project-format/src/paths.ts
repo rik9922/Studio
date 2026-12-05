@@ -12,6 +12,29 @@ export const STANDARD_PROJECT_DIRECTORIES = [
   'logs',
 ] as const;
 
+export function sanitizeFolderName(raw: string): string {
+  const withoutControl = Array.from(raw.trim())
+    .filter((ch) => ch.charCodeAt(0) >= 32)
+    .join('');
+  const cleaned = withoutControl
+    .replace(/[<>:"/\\|?*]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 80);
+  return cleaned || 'Studio-Project';
+}
+
+export function resolveUniqueChildPath(parentDir: string, baseName: string): string {
+  const initial = path.join(parentDir, baseName);
+  if (!fs.existsSync(initial)) return initial;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = path.join(parentDir, `${baseName}-${i}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(parentDir, `${baseName}-${Date.now()}`);
+}
+
 const WINDOWS_DRIVE_REGEX = /^[a-zA-Z]:/;
 
 function isOutsideRoot(rootCanonical: string, targetPath: string): boolean {

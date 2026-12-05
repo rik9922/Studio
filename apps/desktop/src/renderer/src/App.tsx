@@ -62,6 +62,11 @@ export function App(): React.ReactElement {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
 
+      const target = e.target;
+      const inRichEditor =
+        target instanceof HTMLElement &&
+        Boolean(target.closest('.ProseMirror, [contenteditable="true"]'));
+
       const key = e.key.toLowerCase();
       if (key === 'k') {
         e.preventDefault();
@@ -72,10 +77,10 @@ export function App(): React.ReactElement {
       } else if (key === ',') {
         e.preventDefault();
         setView('preferences');
-      } else if (key === 'b' && activeProject) {
+      } else if (key === 'b' && activeProject && !e.defaultPrevented && !inRichEditor) {
         e.preventDefault();
         void updateLayout({ focusMode: false, leftPanelOpen: !layout.leftPanelOpen });
-      } else if (key === 'i' && activeProject) {
+      } else if (key === 'i' && activeProject && !e.defaultPrevented && !inRichEditor) {
         e.preventDefault();
         void updateLayout({ focusMode: false, rightPanelOpen: !layout.rightPanelOpen });
       } else if (key === 'f' && e.shiftKey && activeProject) {

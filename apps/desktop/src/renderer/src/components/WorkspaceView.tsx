@@ -1,5 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { DocumentSummary, DocumentType, SectionKind } from '@ucs/contracts';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  DocumentContentResult,
+  DocumentSummary,
+  DocumentType,
+  ManuscriptDocument,
+  RevisionSummary,
+  SectionKind,
+} from '@ucs/contracts';
 import {
   Badge,
   Banner,
@@ -12,6 +19,17 @@ import {
 import { useSystemTheme } from '../hooks/useSystemTheme.js';
 import { invokeCommand } from '../ipc-client.js';
 import { useStudioStore } from '../store/useStudioStore.js';
+import { AssetsStudioView } from './AssetsStudioView.js';
+import { CompositionStudioView } from './CompositionStudioView.js';
+import { ExtensionsView } from './ExtensionsView.js';
+import { ImportStudioView } from './ImportStudioView.js';
+import { Preview3DView } from './Preview3DView.js';
+import { PublishStudioView } from './PublishStudioView.js';
+import { ResearchStudioView } from './ResearchStudioView.js';
+import { ReviewStudioView } from './ReviewStudioView.js';
+import { SearchStudioView } from './SearchStudioView.js';
+import { SyncStudioView } from './SyncStudioView.js';
+import { ManuscriptEditor } from './editor/ManuscriptEditor.js';
 
 export function WorkspaceView(): React.ReactElement | null {
   const activeProject = useStudioStore((s) => s.activeProject);
@@ -31,6 +49,10 @@ export function WorkspaceView(): React.ReactElement | null {
   const renameDocument = useStudioStore((s) => s.renameDocument);
   const deleteDocument = useStudioStore((s) => s.deleteDocument);
   const createSection = useStudioStore((s) => s.createSection);
+  const updateSection = useStudioStore((s) => s.updateSection);
+  const deleteSection = useStudioStore((s) => s.deleteSection);
+  const refreshActiveDocuments = useStudioStore((s) => s.refreshActiveDocuments);
+  const setSaveState = useStudioStore((s) => s.setSaveState);
   const updateProjectMetadata = useStudioStore((s) => s.updateProjectMetadata);
   const duplicateProject = useStudioStore((s) => s.duplicateProject);
   const archiveProject = useStudioStore((s) => s.archiveProject);
@@ -55,7 +77,22 @@ export function WorkspaceView(): React.ReactElement | null {
     tone: 'success' | 'warning' | 'danger';
     message: string;
   } | null>(null);
+  const [backupNote, setBackupNote] = useState<{
+    tone: 'success' | 'danger';
+    message: string;
+  } | null>(null);
   const [deleteConfirmDoc, setDeleteConfirmDoc] = useState<DocumentSummary | null>(null);
+
+  // Active Document canonical content, outline, stats & revisions (M2-M3)
+  const [docContent, setDocContent] = useState<DocumentContentResult | null>(null);
+  const [editorDocSeed, setEditorDocSeed] = useState<{
+    documentId: string;
+    document: ManuscriptDocument;
+  } | null>(null);
+  const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
+  const [scrollToBlockIndex, setScrollToBlockIndex] = useState<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const activeDocumentIdRef = useRef<string | null>(null);
 
   const isMac =
     typeof window !== 'undefined' && window.studioApi?.getRuntimeInfo().platform === 'darwin';
@@ -92,6 +129,7 @@ export function WorkspaceView(): React.ReactElement | null {
 
   useEffect(() => {
     setIntegrityNote(null);
+    setBackupNote(null);
     setDeleteConfirmDoc(null);
   }, [activeProject?.manifest.projectId]);
 
@@ -100,6 +138,7 @@ export function WorkspaceView(): React.ReactElement | null {
     activeProject && activeTabId.startsWith('doc:')
       ? (activeProject.documents.find((d) => `doc:${d.id}` === activeTabId) ?? null)
       : null;
+  activeDocumentIdRef.current = activeDocument?.id ?? null;
 
   useEffect(() => {
     if (activeDocument) {
@@ -107,6 +146,42 @@ export function WorkspaceView(): React.ReactElement | null {
       setEditDocLanguage(activeDocument.language);
     }
   }, [activeDocument]);
+
+  const loadActiveDocumentContent = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    if (!activeProject || !activeDocument) {
+      setDocContent(null);
+      setEditorDocSeed(null);
+      setRevisions([]);
+      return;
+    }
+    const targetProjectId = activeProject.manifest.projectId;
+    const targetDocumentId = activeDocument.id;
+    try {
+      const [content, revList] = await Promise.all([
+        invokeCommand('document.getContent', {
+          projectId: targetProjectId,
+          documentId: targetDocumentId,
+        }),
+        invokeCommand('revision.list', {
+          projectId: targetProjectId,
+          documentId: targetDocumentId,
+        }),
+      ]);
+      if (seq !== loadSeqRef.current) return;
+      setDocContent(content);
+      setEditorDocSeed({ documentId: targetDocumentId, document: content.document });
+      setRevisions(revList);
+    } catch {
+      if (seq !== loadSeqRef.current) return;
+      setDocContent(null);
+      setEditorDocSeed(null);
+    }
+  }, [activeProject, activeDocument]);
+
+  useEffect(() => {
+    void loadActiveDocumentContent();
+  }, [activeProject?.manifest.projectId, activeDocument?.id]);
 
   if (!activeProject) {
     return null;
@@ -173,14 +248,147 @@ export function WorkspaceView(): React.ReactElement | null {
     window.addEventListener('pointercancel', onCancel);
   };
 
+  const handleExternalDocumentModified = useCallback(
+    (updated: DocumentContentResult) => {
+      if (activeDocumentIdRef.current === updated.documentId) {
+        setDocContent(updated);
+        setEditorDocSeed({
+          documentId: updated.documentId,
+          document: updated.document,
+        });
+      }
+      void refreshActiveDocuments();
+    },
+    [refreshActiveDocuments],
+  );
+
   const tabLabel = (tabId: string): string => {
     if (tabId === 'overview') return 'Project Overview';
-    if (tabId === 'package') return 'Package & Settings';
+    if (tabId === 'search') return 'Search (FTS5)';
+    if (tabId === 'assets') return 'Assets';
+    if (tabId === 'research') return 'Research & Citations';
+    if (tabId === 'review') return 'Review & Gates';
+    if (tabId === 'import') return 'Import';
+    if (tabId === 'composition') return 'Composition Studio';
+    if (tabId === 'preview3d') return '3D Book Preview';
+    if (tabId === 'publish') return 'Publish & Preview';
+    if (tabId === 'extensions') return 'Extensions';
+    if (tabId === 'sync') return 'Sync & Conflicts';
+    if (tabId === 'package') return 'Package & Backup';
     if (tabId.startsWith('doc:')) {
       const doc = activeProject.documents.find((d) => `doc:${d.id}` === tabId);
       return doc ? doc.title : 'Document';
     }
     return tabId;
+  };
+
+  const handleSaveEditorContent = async (
+    targetProjectId: string,
+    targetDocumentId: string,
+    nextDoc: ManuscriptDocument,
+    createRevision = false,
+  ): Promise<void> => {
+    if (activeProject.readOnly) return;
+    setSaveState('Saving');
+    try {
+      const updated = await invokeCommand('document.saveContent', {
+        projectId: targetProjectId,
+        documentId: targetDocumentId,
+        document: nextDoc,
+        ...(createRevision ? { createRevision: true, revisionSource: 'manual' as const } : {}),
+      });
+      if (activeDocumentIdRef.current === targetDocumentId) {
+        setDocContent(updated);
+        if (createRevision) {
+          const revList = await invokeCommand('revision.list', {
+            projectId: targetProjectId,
+            documentId: targetDocumentId,
+          });
+          if (activeDocumentIdRef.current === targetDocumentId) {
+            setRevisions(revList);
+          }
+        }
+      }
+      setSaveState('Saved');
+    } catch {
+      setSaveState('Save failed');
+    }
+  };
+
+  const handleCreateManualRevision = async () => {
+    if (!activeDocument || activeProject.readOnly) return;
+    setSaveState('Saving');
+    try {
+      await invokeCommand('revision.create', {
+        projectId: activeProject.manifest.projectId,
+        documentId: activeDocument.id,
+        source: 'manual',
+      });
+      const revList = await invokeCommand('revision.list', {
+        projectId: activeProject.manifest.projectId,
+        documentId: activeDocument.id,
+      });
+      setRevisions(revList);
+      setSaveState('Saved');
+    } catch {
+      setSaveState('Save failed');
+    }
+  };
+
+  const handleRestoreRevision = async (revisionId: string) => {
+    if (!activeDocument || activeProject.readOnly) return;
+    setSaveState('Saving');
+    try {
+      const restored = await invokeCommand('revision.restore', {
+        projectId: activeProject.manifest.projectId,
+        documentId: activeDocument.id,
+        revisionId,
+      });
+      setDocContent(restored);
+      setEditorDocSeed({ documentId: activeDocument.id, document: restored.document });
+      const revList = await invokeCommand('revision.list', {
+        projectId: activeProject.manifest.projectId,
+        documentId: activeDocument.id,
+      });
+      setRevisions(revList);
+      setSaveState('Saved');
+    } catch {
+      setSaveState('Save failed');
+    }
+  };
+
+  const handleCreateLocalBackup = async () => {
+    try {
+      const res = await invokeCommand('backup.create', {
+        projectId: activeProject.manifest.projectId,
+      });
+      setBackupNote({
+        tone: 'success',
+        message: `SQLite backup created (${res.byteSize} bytes, integrity ${res.integrityOk ? 'OK' : 'FAILED'}) at ${res.backupPath}`,
+      });
+    } catch (err) {
+      setBackupNote({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'Backup failed.',
+      });
+    }
+  };
+
+  const handleExportPortableArchive = async () => {
+    try {
+      const res = await invokeCommand('backup.exportArchive', {
+        projectId: activeProject.manifest.projectId,
+      });
+      setBackupNote({
+        tone: 'success',
+        message: `Portable archive exported (${res.fileCount} files, ${res.byteSize} bytes) to ${res.archivePath}`,
+      });
+    } catch (err) {
+      setBackupNote({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'Archive export failed.',
+      });
+    }
   };
 
   const handleCreateDocument = async (e: React.FormEvent) => {
@@ -359,11 +567,91 @@ export function WorkspaceView(): React.ReactElement | null {
                   </button>
                   <button
                     type="button"
+                    className={`nav-item ${activeTabId === 'search' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('search')}
+                    data-testid="nav-search-btn"
+                  >
+                    <span>Search (FTS5)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'assets' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('assets')}
+                    data-testid="nav-assets-btn"
+                  >
+                    <span>Assets</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'research' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('research')}
+                    data-testid="nav-research-btn"
+                  >
+                    <span>Research &amp; Citations</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'review' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('review')}
+                    data-testid="nav-review-btn"
+                  >
+                    <span>Review &amp; Gates</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'import' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('import')}
+                    data-testid="nav-import-btn"
+                  >
+                    <span>Import (MD / DOCX)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'composition' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('composition')}
+                    data-testid="nav-composition-btn"
+                  >
+                    <span>Composition Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'publish' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('publish')}
+                    data-testid="nav-publish-btn"
+                  >
+                    <span>Publish & Preview</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'preview3d' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('preview3d')}
+                    data-testid="nav-preview3d-btn"
+                  >
+                    <span>3D Book Preview</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'extensions' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('extensions')}
+                    data-testid="nav-extensions-btn"
+                  >
+                    <span>Extensions</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`nav-item ${activeTabId === 'sync' ? 'nav-item--active' : ''}`}
+                    onClick={() => void openTab('sync')}
+                    data-testid="nav-sync-btn"
+                  >
+                    <span>Sync &amp; Conflicts</span>
+                  </button>
+                  <button
+                    type="button"
                     className={`nav-item ${activeTabId === 'package' ? 'nav-item--active' : ''}`}
                     onClick={() => void openTab('package')}
                     data-testid="nav-package-settings-btn"
                   >
-                    <span>Package & Settings</span>
+                    <span>Package & Backup</span>
                   </button>
                 </div>
 
@@ -508,7 +796,16 @@ export function WorkspaceView(): React.ReactElement | null {
                         New Document
                       </Button>
                     ) : null}
-                    <Button onClick={() => void openTab('package')}>Package & Settings</Button>
+                    <Button onClick={() => void openTab('assets')}>Assets</Button>
+                    <Button onClick={() => void openTab('research')}>Research</Button>
+                    <Button onClick={() => void openTab('review')}>Review &amp; Gates</Button>
+                    <Button onClick={() => void openTab('import')}>Import MD / DOCX</Button>
+                    <Button onClick={() => void openTab('composition')}>Composition Studio</Button>
+                    <Button onClick={() => void openTab('publish')}>Publish & Preview</Button>
+                    <Button onClick={() => void openTab('preview3d')}>3D Preview</Button>
+                    <Button onClick={() => void openTab('extensions')}>Extensions</Button>
+                    <Button onClick={() => void openTab('sync')}>Sync &amp; Conflicts</Button>
+                    <Button onClick={() => void openTab('package')}>Package & Backup</Button>
                     <Button onClick={() => void duplicateProject(activeProject.manifest.projectId)}>
                       Duplicate Project
                     </Button>
@@ -566,6 +863,69 @@ export function WorkspaceView(): React.ReactElement | null {
                     )}
                   </section>
                 </>
+              ) : activeTabId === 'search' ? (
+                <SearchStudioView
+                  projectId={activeProject.manifest.projectId}
+                  onOpenDocument={(docId) => void openTab(`doc:${docId}`)}
+                />
+              ) : activeTabId === 'assets' ? (
+                <AssetsStudioView
+                  projectId={activeProject.manifest.projectId}
+                  readOnly={activeProject.readOnly}
+                />
+              ) : activeTabId === 'research' ? (
+                <ResearchStudioView
+                  projectId={activeProject.manifest.projectId}
+                  documents={activeProject.documents}
+                  readOnly={activeProject.readOnly}
+                  onOpenDocument={(docId) => void openTab(`doc:${docId}`)}
+                />
+              ) : activeTabId === 'review' ? (
+                <ReviewStudioView
+                  projectId={activeProject.manifest.projectId}
+                  documents={activeProject.documents}
+                  readOnly={activeProject.readOnly}
+                  onOpenDocument={(docId) => void openTab(`doc:${docId}`)}
+                  onDocumentModified={handleExternalDocumentModified}
+                />
+              ) : activeTabId === 'import' ? (
+                <ImportStudioView
+                  projectId={activeProject.manifest.projectId}
+                  readOnly={activeProject.readOnly}
+                  onDocumentImported={async (docId) => {
+                    await refreshActiveDocuments();
+                    await openTab(`doc:${docId}`);
+                  }}
+                  onOpenDocument={(docId) => void openTab(`doc:${docId}`)}
+                />
+              ) : activeTabId === 'composition' ? (
+                <CompositionStudioView
+                  projectId={activeProject.manifest.projectId}
+                  readOnly={activeProject.readOnly}
+                />
+              ) : activeTabId === 'publish' ? (
+                <PublishStudioView
+                  projectId={activeProject.manifest.projectId}
+                  manifest={activeProject.manifest}
+                  documents={activeProject.documents}
+                  readOnly={activeProject.readOnly}
+                />
+              ) : activeTabId === 'preview3d' ? (
+                <Preview3DView
+                  projectId={activeProject.manifest.projectId}
+                  manifest={activeProject.manifest}
+                  documents={activeProject.documents}
+                  reducedMotion={preferences?.reducedMotion ?? false}
+                  onReturnTo2DProof={() => void openTab('publish')}
+                />
+              ) : activeTabId === 'extensions' ? (
+                <ExtensionsView />
+              ) : activeTabId === 'sync' ? (
+                <SyncStudioView
+                  projectId={activeProject.manifest.projectId}
+                  readOnly={activeProject.readOnly}
+                  onDocumentModified={handleExternalDocumentModified}
+                />
               ) : activeTabId === 'package' ? (
                 <>
                   <div>
@@ -690,6 +1050,36 @@ export function WorkspaceView(): React.ReactElement | null {
                       </div>
                     </dl>
                   </section>
+
+                  <section className="studio-stack" aria-labelledby="pkg-backup-heading">
+                    <div className="studio-row studio-row--between">
+                      <h2
+                        id="pkg-backup-heading"
+                        className="studio-card__title"
+                        style={{ margin: 0 }}
+                      >
+                        Backups & Portable Archive (UCS-PROJ-004 / 005)
+                      </h2>
+                    </div>
+                    <div className="studio-row">
+                      <Button
+                        onClick={() => void handleCreateLocalBackup()}
+                        data-testid="create-backup-btn"
+                      >
+                        Create SQLite Backup
+                      </Button>
+                      <Button
+                        variant="primary"
+                        onClick={() => void handleExportPortableArchive()}
+                        data-testid="export-archive-btn"
+                      >
+                        Export Portable Archive (.zip)
+                      </Button>
+                    </div>
+                    {backupNote ? (
+                      <Banner tone={backupNote.tone}>{backupNote.message}</Banner>
+                    ) : null}
+                  </section>
                 </>
               ) : activeDocument ? (
                 <>
@@ -697,17 +1087,37 @@ export function WorkspaceView(): React.ReactElement | null {
                     <div className="studio-row" style={{ marginBottom: '8px' }}>
                       <Badge tone="info">{activeDocument.documentType}</Badge>
                       <Badge tone="neutral">Schema v{activeDocument.schemaVersion}</Badge>
+                      {docContent ? (
+                        <>
+                          <Badge tone="neutral">{docContent.stats.wordCount} words</Badge>
+                          <Badge tone="neutral">
+                            ~{docContent.stats.readingTimeMinutes} min read
+                          </Badge>
+                        </>
+                      ) : null}
                     </div>
                     <h1 className="studio-hero__title" data-testid="active-document-heading">
                       {activeDocument.title}
                     </h1>
                   </div>
 
-                  <Banner tone="info">
-                    M1 Desktop Shell & Portable Package: document identity, metadata, and section
-                    hierarchy are durably persisted in SQLite WAL. Rich ProseMirror manuscript body
-                    editing arrives in Milestone M2–M3.
-                  </Banner>
+                  {editorDocSeed && editorDocSeed.documentId === activeDocument.id ? (
+                    <ManuscriptEditor
+                      key={activeDocument.id}
+                      projectId={activeProject.manifest.projectId}
+                      documentId={activeDocument.id}
+                      initialDocument={editorDocSeed.document}
+                      readOnly={activeProject.readOnly}
+                      scrollToBlockIndex={scrollToBlockIndex}
+                      onScrollHandled={() => setScrollToBlockIndex(null)}
+                      onSaveContent={handleSaveEditorContent}
+                      onDirtyChange={(dirty) => {
+                        if (dirty && !activeProject.readOnly) {
+                          setSaveState('Saving');
+                        }
+                      }}
+                    />
+                  ) : null}
 
                   <form onSubmit={handleSaveDocMeta} className="studio-stack">
                     <div className="studio-grid-2">
@@ -765,13 +1175,53 @@ export function WorkspaceView(): React.ReactElement | null {
                       </p>
                     ) : (
                       <div className="recent-list" data-testid="document-sections-list">
-                        {activeDocument.sections.map((sec) => (
+                        {activeDocument.sections.map((sec, idx) => (
                           <div key={sec.id} className="recent-item">
                             <div className="studio-row">
                               <span className="studio-mono">#{sec.position + 1}</span>
                               <strong>{sec.title}</strong>
                             </div>
-                            <Badge tone="neutral">{sec.kind}</Badge>
+                            <div className="studio-row" style={{ gap: '6px' }}>
+                              <Badge tone="neutral">{sec.kind}</Badge>
+                              {!activeProject.readOnly ? (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={idx === 0}
+                                    onClick={() =>
+                                      void updateSection(activeDocument.id, sec.id, {
+                                        moveDirection: 'up',
+                                      })
+                                    }
+                                    aria-label={`Move ${sec.title} up`}
+                                  >
+                                    ↑
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={idx === activeDocument.sections.length - 1}
+                                    onClick={() =>
+                                      void updateSection(activeDocument.id, sec.id, {
+                                        moveDirection: 'down',
+                                      })
+                                    }
+                                    aria-label={`Move ${sec.title} down`}
+                                  >
+                                    ↓
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => void deleteSection(activeDocument.id, sec.id)}
+                                    aria-label={`Delete ${sec.title}`}
+                                  >
+                                    ✕
+                                  </Button>
+                                </>
+                              ) : null}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -853,28 +1303,153 @@ export function WorkspaceView(): React.ReactElement | null {
               </div>
               <div className="workspace-panel__content">
                 {activeDocument ? (
-                  <dl className="kv-list">
-                    <div className="kv-row">
-                      <dt>Document ID</dt>
-                      <dd className="studio-mono">{activeDocument.id}</dd>
-                    </div>
-                    <div className="kv-row">
-                      <dt>Type</dt>
-                      <dd>{activeDocument.documentType}</dd>
-                    </div>
-                    <div className="kv-row">
-                      <dt>Language</dt>
-                      <dd>{activeDocument.language}</dd>
-                    </div>
-                    <div className="kv-row">
-                      <dt>Sections</dt>
-                      <dd>{activeDocument.sections.length}</dd>
-                    </div>
-                    <div className="kv-row">
-                      <dt>Updated</dt>
-                      <dd>{new Date(activeDocument.updatedAt).toLocaleString()}</dd>
-                    </div>
-                  </dl>
+                  <div className="studio-stack">
+                    {docContent ? (
+                      <section className="studio-stack" style={{ gap: '6px' }}>
+                        <div
+                          style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            color: 'var(--ucs-color-text-muted)',
+                          }}
+                        >
+                          Live Outline ({docContent.outline.length})
+                        </div>
+                        {docContent.outline.length === 0 ? (
+                          <p className="ucs-field__hint" style={{ margin: 0 }}>
+                            Add headings (H1–H3) to build a clickable outline.
+                          </p>
+                        ) : (
+                          <div
+                            className="studio-stack"
+                            style={{ gap: '2px' }}
+                            data-testid="inspector-outline"
+                          >
+                            {docContent.outline.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="nav-item"
+                                style={{ paddingLeft: `${(item.level - 1) * 12 + 8}px` }}
+                                onClick={() => setScrollToBlockIndex(item.blockIndex)}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {item.text}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+                    ) : null}
+
+                    <section className="studio-stack" style={{ gap: '6px' }}>
+                      <div className="studio-row studio-row--between">
+                        <span
+                          style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            color: 'var(--ucs-color-text-muted)',
+                          }}
+                        >
+                          Revisions ({revisions.length})
+                        </span>
+                        {!activeProject.readOnly ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleCreateManualRevision()}
+                            data-testid="inspector-create-revision-btn"
+                          >
+                            + Snapshot
+                          </Button>
+                        ) : null}
+                      </div>
+                      {revisions.length === 0 ? (
+                        <p className="ucs-field__hint" style={{ margin: 0 }}>
+                          No snapshots yet. Click &ldquo;Save Revision&rdquo; to create one.
+                        </p>
+                      ) : (
+                        <div
+                          className="studio-stack"
+                          style={{ gap: '6px' }}
+                          data-testid="inspector-revisions-list"
+                        >
+                          {revisions.slice(0, 8).map((rev) => (
+                            <div
+                              key={rev.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '6px',
+                                fontSize: '0.75rem',
+                                padding: '4px 6px',
+                                border: '1px solid var(--ucs-color-border)',
+                                borderRadius: 'var(--ucs-radius-sm)',
+                              }}
+                            >
+                              <div>
+                                <strong>Rev #{rev.revisionNumber}</strong> · {rev.source}
+                                <div style={{ color: 'var(--ucs-color-text-muted)' }}>
+                                  {new Date(rev.createdAt).toLocaleTimeString()}
+                                </div>
+                              </div>
+                              {!activeProject.readOnly ? (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => void handleRestoreRevision(rev.id)}
+                                >
+                                  Restore
+                                </Button>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+
+                    <dl className="kv-list">
+                      {docContent ? (
+                        <>
+                          <div className="kv-row">
+                            <dt>Word Count</dt>
+                            <dd data-testid="inspector-word-count">
+                              {docContent.stats.wordCount} words · {docContent.stats.characterCount}{' '}
+                              chars
+                            </dd>
+                          </div>
+                          <div className="kv-row">
+                            <dt>Reading Time</dt>
+                            <dd>~{docContent.stats.readingTimeMinutes} min</dd>
+                          </div>
+                        </>
+                      ) : null}
+                      <div className="kv-row">
+                        <dt>Document ID</dt>
+                        <dd className="studio-mono">{activeDocument.id}</dd>
+                      </div>
+                      <div className="kv-row">
+                        <dt>Type</dt>
+                        <dd>{activeDocument.documentType}</dd>
+                      </div>
+                      <div className="kv-row">
+                        <dt>Language</dt>
+                        <dd>{activeDocument.language}</dd>
+                      </div>
+                      <div className="kv-row">
+                        <dt>Sections</dt>
+                        <dd>{activeDocument.sections.length}</dd>
+                      </div>
+                      <div className="kv-row">
+                        <dt>Updated</dt>
+                        <dd>{new Date(activeDocument.updatedAt).toLocaleString()}</dd>
+                      </div>
+                    </dl>
+                  </div>
                 ) : (
                   <dl className="kv-list">
                     <div className="kv-row">
@@ -921,10 +1496,16 @@ export function WorkspaceView(): React.ReactElement | null {
         <div className="studio-statusbar__group">
           <SaveStateBadge state={saveState} />
           <span>{tabLabel(activeTabId)}</span>
-          <span>
-            {activeProject.documents.length}{' '}
-            {activeProject.documents.length === 1 ? 'document' : 'documents'}
-          </span>
+          {activeDocument && docContent ? (
+            <span data-testid="statusbar-word-count">
+              {docContent.stats.wordCount} words · ~{docContent.stats.readingTimeMinutes} min read
+            </span>
+          ) : (
+            <span>
+              {activeProject.documents.length}{' '}
+              {activeProject.documents.length === 1 ? 'document' : 'documents'}
+            </span>
+          )}
         </div>
         <div className="studio-statusbar__group">
           <span>Local Offline · SQLite WAL</span>

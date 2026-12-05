@@ -132,8 +132,58 @@ export function CommandPalette(): React.ReactElement | null {
           run: () => void openTab('overview'),
         },
         {
+          id: 'open-search',
+          label: 'Switch to Full-Text Search (FTS5)',
+          run: () => void openTab('search'),
+        },
+        {
+          id: 'open-assets',
+          label: 'Switch to Project Assets Manager',
+          run: () => void openTab('assets'),
+        },
+        {
+          id: 'open-research',
+          label: 'Switch to Research Studio & Citations',
+          run: () => void openTab('research'),
+        },
+        {
+          id: 'open-review',
+          label: 'Switch to Editorial Review & Release Gates',
+          run: () => void openTab('review'),
+        },
+        {
+          id: 'open-import',
+          label: 'Switch to Import Studio (Markdown / DOCX)',
+          run: () => void openTab('import'),
+        },
+        {
+          id: 'open-composition',
+          label: 'Switch to Composition Studio (Spatial Page Canvas)',
+          run: () => void openTab('composition'),
+        },
+        {
+          id: 'open-publish',
+          label: 'Switch to Edition Composition & Publishing (PDF / EPUB 3 / HTML / MD / DOCX)',
+          run: () => void openTab('publish'),
+        },
+        {
+          id: 'open-preview3d',
+          label: 'Switch to 3D Book Presentation',
+          run: () => void openTab('preview3d'),
+        },
+        {
+          id: 'open-extensions',
+          label: 'Switch to Extension Manager & Plugin API',
+          run: () => void openTab('extensions'),
+        },
+        {
+          id: 'open-sync',
+          label: 'Switch to Optional Sync & Collaboration Conflicts',
+          run: () => void openTab('sync'),
+        },
+        {
           id: 'open-package',
-          label: 'Switch to Package & Project Settings',
+          label: 'Switch to Package, Backup & Settings',
           run: () => void openTab('package'),
         },
       );

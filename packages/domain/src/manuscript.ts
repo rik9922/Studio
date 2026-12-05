@@ -1,0 +1,217 @@
+import type {
+  DocumentOutlineItem,
+  DocumentStats,
+  EditionProfileConfig,
+  ManuscriptDocument,
+  ManuscriptNode,
+  SectionSummary,
+} from '@ucs/contracts';
+
+export function createStarterManuscriptDocument(
+  title: string,
+  sections?: SectionSummary[],
+): ManuscriptDocument {
+  const blocks: ManuscriptNode[] = [
+    {
+      type: 'heading',
+      attrs: { level: 1 },
+      content: [{ type: 'text', text: title || 'Untitled Manuscript' }],
+    },
+  ];
+
+  if (sections && sections.length > 0) {
+    for (const sec of sections) {
+      blocks.push({
+        type: 'heading',
+        attrs: { level: 2, sectionId: sec.id },
+        content: [{ type: 'text', text: sec.title }],
+      });
+      blocks.push({
+        type: 'paragraph',
+        content: [],
+      });
+    }
+  } else {
+    blocks.push({
+      type: 'paragraph',
+      content: [],
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    type: 'doc',
+    content: blocks,
+  };
+}
+
+export function extractNodeText(node: ManuscriptNode): string {
+  if (node.type === 'text') {
+    return node.text ?? '';
+  }
+  if (node.type === 'hardBreak') {
+    return '\n';
+  }
+  if (!node.content || node.content.length === 0) {
+    return '';
+  }
+  const sep =
+    node.type === 'doc' ||
+    node.type === 'blockquote' ||
+    node.type === 'bulletList' ||
+    node.type === 'orderedList' ||
+    node.type === 'listItem' ||
+    node.type === 'table' ||
+    node.type === 'tableRow' ||
+    node.type === 'tableHeader' ||
+    node.type === 'tableCell'
+      ? '\n'
+      : '';
+  return node.content.map(extractNodeText).join(sep);
+}
+
+export function extractPlainText(doc: ManuscriptDocument): string {
+  return doc.content
+    .map(extractNodeText)
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+}
+
+export function computeManuscriptStats(doc: ManuscriptDocument): DocumentStats {
+  const plain = extractPlainText(doc);
+  const trimmed = plain.trim();
+  const words = trimmed.length === 0 ? 0 : trimmed.split(/\s+/).filter(Boolean).length;
+  const chars = trimmed.length;
+
+  let paragraphCount = 0;
+  let headingCount = 0;
+
+  const walk = (nodes: ManuscriptNode[] | undefined) => {
+    if (!nodes) return;
+    for (const node of nodes) {
+      if (node.type === 'paragraph') paragraphCount += 1;
+      if (node.type === 'heading') headingCount += 1;
+      if (node.content) walk(node.content);
+    }
+  };
+  walk(doc.content);
+
+  const readingTimeMinutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 225));
+
+  return {
+    wordCount: words,
+    characterCount: chars,
+    paragraphCount,
+    headingCount,
+    readingTimeMinutes,
+  };
+}
+
+export function extractOutline(doc: ManuscriptDocument): DocumentOutlineItem[] {
+  const items: DocumentOutlineItem[] = [];
+  doc.content.forEach((node, idx) => {
+    if (node.type === 'heading') {
+      const rawLevel = Number(node.attrs?.['level'] ?? 1);
+      const level = Math.min(6, Math.max(1, Number.isFinite(rawLevel) ? rawLevel : 1));
+      const text = extractNodeText(node).trim() || `Untitled Heading ${idx + 1}`;
+      items.push({
+        id: `heading-${idx}`,
+        level,
+        text,
+        blockIndex: idx,
+      });
+    }
+  });
+  return items;
+}
+
+export function extractAssetReferences(doc: ManuscriptDocument): string[] {
+  const ids = new Set<string>();
+  const walk = (nodes: ManuscriptNode[] | undefined) => {
+    if (!nodes) return;
+    for (const node of nodes) {
+      if (node.type === 'image') {
+        const assetId = node.attrs?.['assetId'];
+        if (typeof assetId === 'string' && assetId.trim().length > 0) {
+          ids.add(assetId.trim());
+        }
+      }
+      if (node.content) walk(node.content);
+    }
+  };
+  walk(doc.content);
+  return Array.from(ids);
+}
+
+export function estimatePageCount(
+  wordCount: number,
+  config?: Partial<EditionProfileConfig>,
+): number {
+  const wordsPerPage =
+    config?.trimSize === '8.5x11-letter' || config?.trimSize === 'a4'
+      ? 420
+      : config?.trimSize === '5.5x8.5-digest' || config?.trimSize === 'a5'
+        ? 250
+        : 300;
+  const frontmatter = (config?.includeTitlePage ? 1 : 0) + (config?.includeToc ? 1 : 0);
+  return Math.max(1, frontmatter + Math.max(1, Math.ceil(wordCount / wordsPerPage)));
+}
+
+export function escapeXml(input: string): string {
+  return input
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+/**
+ * Allows only safe link URL schemes (http, https, mailto, and in-document fragment #).
+ * Rejects javascript:, data:, vbscript:, file:, etc.
+ */
+export function sanitizeLinkHref(rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#')) return trimmed;
+  // Strip control characters and whitespace when inspecting the scheme
+  let normalized = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code > 0x20) {
+      normalized += trimmed[i]!.toLowerCase();
+    }
+  }
+  if (
+    normalized.startsWith('https://') ||
+    normalized.startsWith('http://') ||
+    normalized.startsWith('mailto:')
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+export const DEFAULT_EDITION_CONFIG: EditionProfileConfig = {
+  trimSize: '6x9-trade',
+  marginTopMm: 20,
+  marginBottomMm: 20,
+  marginInsideMm: 22,
+  marginOutsideMm: 18,
+  fontFamily: 'serif',
+  fontSizePt: 11,
+  lineHeight: 1.5,
+  includeTitlePage: true,
+  includeToc: true,
+  runningHeader: true,
+  pageNumbers: true,
+};

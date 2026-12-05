@@ -68,11 +68,21 @@ export interface BannerProps {
   tone?: 'info' | 'warning' | 'danger' | 'success';
   children: React.ReactNode;
   action?: React.ReactNode;
+  'data-testid'?: string;
 }
 
-export function Banner({ tone = 'info', children, action }: BannerProps): React.ReactElement {
+export function Banner({
+  tone = 'info',
+  children,
+  action,
+  'data-testid': testId,
+}: BannerProps): React.ReactElement {
   return (
-    <div role={tone === 'danger' ? 'alert' : 'status'} className={`ucs-banner ucs-banner--${tone}`}>
+    <div
+      role={tone === 'danger' ? 'alert' : 'status'}
+      className={`ucs-banner ucs-banner--${tone}`}
+      data-testid={testId}
+    >
       <div>{children}</div>
       {action ? <div>{action}</div> : null}
     </div>

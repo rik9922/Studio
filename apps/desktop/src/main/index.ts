@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session } from 'electron';
 import {
@@ -12,9 +14,11 @@ import {
   IPC_CHANNEL_EVENT,
   type DomainEvent,
   type PickDirectoryResult,
+  type PickFileResult,
+  type PickSavePathResult,
   type ThemePreference,
 } from '@ucs/contracts';
-import type { DirectoryPickerPort } from '@ucs/domain';
+import type { DirectoryPickerPort, PdfRendererPort } from '@ucs/domain';
 import {
   getSqliteVersion,
   LocalRedactedLogger,
@@ -78,6 +82,97 @@ class ElectronDirectoryPicker implements DirectoryPickerPort {
       return { cancelled: true, path: null };
     }
     return { cancelled: false, path: result.filePaths[0] ?? null };
+  }
+
+  async pickFile(options: {
+    title?: string;
+    defaultPath?: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }): Promise<PickFileResult> {
+    const owner = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+    const dialogOptions: Electron.OpenDialogOptions = {
+      title: options.title ?? 'Select File',
+      defaultPath: options.defaultPath,
+      filters: options.filters,
+      properties: ['openFile'],
+    };
+    const result = owner
+      ? await dialog.showOpenDialog(owner, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
+    if (result.canceled || result.filePaths.length === 0) {
+      return { cancelled: true, path: null };
+    }
+    return { cancelled: false, path: result.filePaths[0] ?? null };
+  }
+
+  async pickSavePath(options: {
+    title?: string;
+    defaultPath?: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }): Promise<PickSavePathResult> {
+    const owner = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+    const dialogOptions: Electron.SaveDialogOptions = {
+      title: options.title ?? 'Save File',
+      defaultPath: options.defaultPath,
+      filters: options.filters,
+    };
+    const result = owner
+      ? await dialog.showSaveDialog(owner, dialogOptions)
+      : await dialog.showSaveDialog(dialogOptions);
+    if (result.canceled || !result.filePath) {
+      return { cancelled: true, path: null };
+    }
+    return { cancelled: false, path: result.filePath };
+  }
+}
+
+class ElectronPdfRenderer implements PdfRendererPort {
+  async renderHtmlToPdf(options: {
+    html: string;
+    outputPath: string;
+    pageWidthInches: number;
+    pageHeightInches: number;
+  }): Promise<{ byteSize: number; validator: string }> {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ucs-pdf-render-'));
+    const tempHtmlPath = path.join(tempDir, 'edition.html');
+    fs.writeFileSync(tempHtmlPath, options.html, 'utf8');
+
+    const pdfWin = new BrowserWindow({
+      show: false,
+      width: 900,
+      height: 1200,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        javascript: false,
+      },
+    });
+
+    try {
+      await pdfWin.loadFile(tempHtmlPath);
+      const pdfBuf = await pdfWin.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        pageSize: {
+          width: options.pageWidthInches,
+          height: options.pageHeightInches,
+        },
+      });
+      fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
+      const tmpDest = `${options.outputPath}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmpDest, pdfBuf);
+      fs.renameSync(tmpDest, options.outputPath);
+      return {
+        byteSize: pdfBuf.length,
+        validator: 'Electron Chromium Print-to-PDF (ADR-006)',
+      };
+    } finally {
+      if (!pdfWin.isDestroyed()) {
+        pdfWin.destroy();
+      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -226,6 +321,8 @@ async function bootstrap(): Promise<void> {
     logger.warn('startup.cleaned_incomplete_staging', { count: cleaned.length });
   }
 
+  const pdfRenderer = new ElectronPdfRenderer();
+
   appService = new StudioApplicationService({
     workspaceRepo,
     packageStore,
@@ -233,6 +330,7 @@ async function bootstrap(): Promise<void> {
     logger,
     directoryPicker: picker,
     environmentProbe: envProbe,
+    pdfRenderer,
     emitEvent: broadcastEvent,
   });
 

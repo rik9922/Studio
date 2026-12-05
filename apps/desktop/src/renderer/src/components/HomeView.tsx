@@ -14,6 +14,7 @@ export function HomeView(): React.ReactElement {
   const setView = useStudioStore((s) => s.setView);
   const openProjectById = useStudioStore((s) => s.openProjectById);
   const openProjectByPath = useStudioStore((s) => s.openProjectByPath);
+  const restoreArchive = useStudioStore((s) => s.restoreArchive);
   const renameProject = useStudioStore((s) => s.renameProject);
   const duplicateProject = useStudioStore((s) => s.duplicateProject);
   const archiveProject = useStudioStore((s) => s.archiveProject);
@@ -23,6 +24,9 @@ export function HomeView(): React.ReactElement {
   const [showArchived, setShowArchived] = useState(false);
   const [openByPathDialog, setOpenByPathDialog] = useState(false);
   const [manualPath, setManualPath] = useState('');
+  const [restoreDialog, setRestoreDialog] = useState(false);
+  const [restoreArchivePath, setRestoreArchivePath] = useState('');
+  const [restoreNewTitle, setRestoreNewTitle] = useState('');
   const [renameTarget, setRenameTarget] = useState<{ projectId: string; title: string } | null>(
     null,
   );
@@ -57,6 +61,29 @@ export function HomeView(): React.ReactElement {
     setOpenByPathDialog(false);
     await openProjectByPath(manualPath.trim());
     setManualPath('');
+  };
+
+  const handleBrowseRestoreArchive = async () => {
+    const picked = await invokeCommand('workspace.pickFile', {
+      title: 'Select Portable Project Archive (.zip)',
+      filters: [{ name: 'UCS Portable Archive', extensions: ['zip'] }],
+    });
+    if (!picked.cancelled && picked.path) {
+      setRestoreArchivePath(picked.path);
+    }
+  };
+
+  const handleSubmitRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restoreArchivePath.trim()) return;
+    try {
+      await restoreArchive(restoreArchivePath.trim(), restoreNewTitle.trim() || undefined);
+      setRestoreDialog(false);
+      setRestoreArchivePath('');
+      setRestoreNewTitle('');
+    } catch {
+      // banner error already set by store
+    }
   };
 
   const handleSubmitRename = async (e: React.FormEvent) => {
@@ -94,6 +121,13 @@ export function HomeView(): React.ReactElement {
               data-testid="home-open-path-btn"
             >
               Open by Path
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => setRestoreDialog(true)}
+              data-testid="home-restore-archive-btn"
+            >
+              Restore Archive
             </Button>
             <Button variant="ghost" onClick={() => setTourOpen(true)}>
               Learn / Tour
@@ -291,6 +325,53 @@ export function HomeView(): React.ReactElement {
               </Button>
               <Button type="submit" variant="primary" data-testid="rename-project-submit">
                 Save Name
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+        <Dialog
+          open={restoreDialog}
+          title="Restore Project from Portable Archive"
+          onClose={() => setRestoreDialog(false)}
+          testId="restore-archive-dialog"
+        >
+          <form onSubmit={handleSubmitRestore} className="studio-stack">
+            <div className="ucs-field">
+              <label htmlFor="restore-archive-path" className="ucs-field__label">
+                Archive File Path (.ucs-archive.zip)
+              </label>
+              <div className="studio-row">
+                <input
+                  id="restore-archive-path"
+                  data-testid="restore-archive-path-input"
+                  className="ucs-input"
+                  style={{ flex: 1 }}
+                  placeholder="/path/to/My-Book.ucs-archive.zip"
+                  value={restoreArchivePath}
+                  onChange={(e) => setRestoreArchivePath(e.target.value)}
+                  required
+                />
+                <Button onClick={() => void handleBrowseRestoreArchive()}>Browse…</Button>
+              </div>
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="restore-archive-title" className="ucs-field__label">
+                Restored Project Title (Optional)
+              </label>
+              <input
+                id="restore-archive-title"
+                className="ucs-input"
+                placeholder="Defaults to original title (Restored)"
+                value={restoreNewTitle}
+                onChange={(e) => setRestoreNewTitle(e.target.value)}
+              />
+            </div>
+            <div className="studio-row studio-row--between">
+              <Button variant="ghost" onClick={() => setRestoreDialog(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" data-testid="restore-archive-submit">
+                Verify & Restore Project
               </Button>
             </div>
           </form>

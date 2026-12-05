@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PROJECT_DB_SCHEMA_VERSION } from '@ucs/contracts';
 import {
   createInitialManifest,
   evaluateManifestCompatibility,
@@ -36,7 +37,12 @@ describe('@ucs/domain', () => {
     });
 
     it('returns read-write for matching versions', () => {
-      const res = evaluateManifestCompatibility(baseManifest, '0.1.0', '1.0.0', 1);
+      const res = evaluateManifestCompatibility(
+        baseManifest,
+        '0.1.0',
+        '1.0.0',
+        PROJECT_DB_SCHEMA_VERSION,
+      );
       expect(res.mode).toBe('read-write');
       expect(res.warnings).toEqual([]);
     });
@@ -46,7 +52,7 @@ describe('@ucs/domain', () => {
         { ...baseManifest, formatVersion: '1.2.0' },
         '0.1.0',
         '1.0.0',
-        1,
+        PROJECT_DB_SCHEMA_VERSION,
       );
       expect(res.mode).toBe('read-write');
       expect(res.warnings.length).toBe(1);
@@ -57,7 +63,7 @@ describe('@ucs/domain', () => {
         { ...baseManifest, formatVersion: '2.0.0' },
         '0.1.0',
         '1.0.0',
-        1,
+        PROJECT_DB_SCHEMA_VERSION,
       );
       expect(res.mode).toBe('unsupported');
     });
@@ -67,22 +73,23 @@ describe('@ucs/domain', () => {
         { ...baseManifest, minimumReaderVersion: '0.5.0' },
         '0.1.0',
         '1.0.0',
-        1,
+        PROJECT_DB_SCHEMA_VERSION,
       );
       expect(res.mode).toBe('read-only');
       expect(res.warnings.length).toBeGreaterThan(0);
     });
 
     it('opens read-only when database schemaVersion exceeds supported schema', () => {
+      const futureSchema = PROJECT_DB_SCHEMA_VERSION + 2;
       const res = evaluateManifestCompatibility(
         {
           ...baseManifest,
-          schemaVersion: 3,
-          database: { ...baseManifest.database, schemaVersion: 3 },
+          schemaVersion: futureSchema,
+          database: { ...baseManifest.database, schemaVersion: futureSchema },
         },
         '0.1.0',
         '1.0.0',
-        1,
+        PROJECT_DB_SCHEMA_VERSION,
       );
       expect(res.mode).toBe('read-only');
     });

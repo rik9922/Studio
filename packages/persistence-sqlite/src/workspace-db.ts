@@ -2,11 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  StudioError,
   ThemePreferenceSchema,
   WorkspaceLayoutSchema,
   WorkspacePreferencesSchema,
+  type ExtensionManifest,
+  type ExtensionPermission,
+  type InstalledExtensionRecord,
   type ProjectType,
   type RecentProjectEntry,
+  type SyncConfig,
+  type SyncConflictRecord,
+  type SyncConflictStatus,
+  type SyncMode,
   type ThemePreference,
   type WorkspaceLayout,
   type WorkspacePreferences,
@@ -50,6 +58,51 @@ const WORKSPACE_MIGRATIONS: SqliteMigration[] = [
           project_id TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
+      `);
+    },
+  },
+  {
+    version: 2,
+    id: '002_extensions_and_sync',
+    description: 'M10-M11 Extension registry and optional local-first sync configuration/conflicts',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS installed_extensions (
+          id TEXT PRIMARY KEY,
+          manifest_json TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          entry_sha256 TEXT NOT NULL,
+          approved_permissions_json TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          installed_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS project_sync_configs (
+          project_id TEXT PRIMARY KEY,
+          mode TEXT NOT NULL,
+          target_location TEXT,
+          auto_sync_on_save INTEGER NOT NULL DEFAULT 0,
+          last_synced_at TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS project_sync_conflicts (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          document_id TEXT NOT NULL,
+          document_title TEXT NOT NULL,
+          local_plain_text TEXT NOT NULL,
+          remote_plain_text TEXT NOT NULL,
+          local_updated_at TEXT NOT NULL,
+          remote_updated_at TEXT NOT NULL,
+          remote_actor TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          resolved_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sync_conflicts_proj ON project_sync_conflicts(project_id, created_at DESC);
       `);
     },
   },
@@ -308,6 +361,310 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
         'INSERT OR IGNORE INTO command_idempotency (idempotency_key, project_id, created_at) VALUES (?, ?, ?)',
       )
       .run(key, projectId, new Date().toISOString());
+  }
+
+  listExtensions(): InstalledExtensionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, manifest_json, source_path, entry_sha256, approved_permissions_json, enabled, installed_at, updated_at
+         FROM installed_extensions
+         ORDER BY updated_at DESC, id ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      manifest_json: string;
+      source_path: string;
+      entry_sha256: string;
+      approved_permissions_json: string;
+      enabled: number;
+      installed_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      manifest: JSON.parse(r.manifest_json) as ExtensionManifest,
+      sourcePath: r.source_path,
+      entrySha256: r.entry_sha256,
+      approvedPermissions: JSON.parse(r.approved_permissions_json) as ExtensionPermission[],
+      enabled: r.enabled === 1,
+      installedAt: r.installed_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getExtension(extensionId: string): InstalledExtensionRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, manifest_json, source_path, entry_sha256, approved_permissions_json, enabled, installed_at, updated_at
+         FROM installed_extensions
+         WHERE id = ?`,
+      )
+      .get(extensionId) as
+      | {
+          id: string;
+          manifest_json: string;
+          source_path: string;
+          entry_sha256: string;
+          approved_permissions_json: string;
+          enabled: number;
+          installed_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      manifest: JSON.parse(row.manifest_json) as ExtensionManifest,
+      sourcePath: row.source_path,
+      entrySha256: row.entry_sha256,
+      approvedPermissions: JSON.parse(row.approved_permissions_json) as ExtensionPermission[],
+      enabled: row.enabled === 1,
+      installedAt: row.installed_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertExtension(input: {
+    id: string;
+    manifest: ExtensionManifest;
+    sourcePath: string;
+    entrySha256: string;
+    approvedPermissions: ExtensionPermission[];
+    enabled: boolean;
+    nowIso: string;
+  }): InstalledExtensionRecord {
+    const existing = this.getExtension(input.id);
+    const installedAt = existing?.installedAt ?? input.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO installed_extensions (id, manifest_json, source_path, entry_sha256, approved_permissions_json, enabled, installed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           manifest_json = excluded.manifest_json,
+           source_path = excluded.source_path,
+           entry_sha256 = excluded.entry_sha256,
+           approved_permissions_json = excluded.approved_permissions_json,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.id,
+        JSON.stringify(input.manifest),
+        input.sourcePath,
+        input.entrySha256,
+        JSON.stringify(input.approvedPermissions),
+        input.enabled ? 1 : 0,
+        installedAt,
+        input.nowIso,
+      );
+    return this.getExtension(input.id)!;
+  }
+
+  setExtensionEnabled(
+    extensionId: string,
+    enabled: boolean,
+    nowIso: string,
+  ): InstalledExtensionRecord {
+    const existing = this.getExtension(extensionId);
+    if (!existing) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Extension "${extensionId}" is not installed.`);
+    }
+    this.db
+      .prepare('UPDATE installed_extensions SET enabled = ?, updated_at = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, nowIso, extensionId);
+    return this.getExtension(extensionId)!;
+  }
+
+  deleteExtension(extensionId: string): boolean {
+    const res = this.db.prepare('DELETE FROM installed_extensions WHERE id = ?').run(extensionId);
+    return Number(res.changes) > 0;
+  }
+
+  getSyncConfig(projectId: string): SyncConfig | null {
+    const row = this.db
+      .prepare(
+        `SELECT project_id, mode, target_location, auto_sync_on_save, last_synced_at, updated_at
+         FROM project_sync_configs
+         WHERE project_id = ?`,
+      )
+      .get(projectId) as
+      | {
+          project_id: string;
+          mode: SyncMode;
+          target_location: string | null;
+          auto_sync_on_save: number;
+          last_synced_at: string | null;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      projectId: row.project_id,
+      mode: row.mode,
+      targetLocation: row.target_location,
+      autoSyncOnSave: row.auto_sync_on_save === 1,
+      lastSyncedAt: row.last_synced_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  saveSyncConfig(input: {
+    projectId: string;
+    mode: SyncMode;
+    targetLocation: string | null;
+    autoSyncOnSave: boolean;
+    lastSyncedAt: string | null;
+    nowIso: string;
+  }): SyncConfig {
+    this.db
+      .prepare(
+        `INSERT INTO project_sync_configs (project_id, mode, target_location, auto_sync_on_save, last_synced_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           mode = excluded.mode,
+           target_location = excluded.target_location,
+           auto_sync_on_save = excluded.auto_sync_on_save,
+           last_synced_at = excluded.last_synced_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.projectId,
+        input.mode,
+        input.targetLocation,
+        input.autoSyncOnSave ? 1 : 0,
+        input.lastSyncedAt,
+        input.nowIso,
+      );
+    return this.getSyncConfig(input.projectId)!;
+  }
+
+  listSyncConflicts(projectId: string): SyncConflictRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, document_id, document_title, local_plain_text, remote_plain_text, local_updated_at, remote_updated_at, remote_actor, status, created_at, resolved_at
+         FROM project_sync_conflicts
+         WHERE project_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(projectId) as Array<{
+      id: string;
+      project_id: string;
+      document_id: string;
+      document_title: string;
+      local_plain_text: string;
+      remote_plain_text: string;
+      local_updated_at: string;
+      remote_updated_at: string;
+      remote_actor: string;
+      status: SyncConflictStatus;
+      created_at: string;
+      resolved_at: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      documentId: r.document_id,
+      documentTitle: r.document_title,
+      localPlainText: r.local_plain_text,
+      remotePlainText: r.remote_plain_text,
+      localUpdatedAt: r.local_updated_at,
+      remoteUpdatedAt: r.remote_updated_at,
+      remoteActor: r.remote_actor,
+      status: r.status,
+      createdAt: r.created_at,
+      resolvedAt: r.resolved_at,
+    }));
+  }
+
+  getSyncConflict(conflictId: string): SyncConflictRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, project_id, document_id, document_title, local_plain_text, remote_plain_text, local_updated_at, remote_updated_at, remote_actor, status, created_at, resolved_at
+         FROM project_sync_conflicts
+         WHERE id = ?`,
+      )
+      .get(conflictId) as
+      | {
+          id: string;
+          project_id: string;
+          document_id: string;
+          document_title: string;
+          local_plain_text: string;
+          remote_plain_text: string;
+          local_updated_at: string;
+          remote_updated_at: string;
+          remote_actor: string;
+          status: SyncConflictStatus;
+          created_at: string;
+          resolved_at: string | null;
+        }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      documentId: row.document_id,
+      documentTitle: row.document_title,
+      localPlainText: row.local_plain_text,
+      remotePlainText: row.remote_plain_text,
+      localUpdatedAt: row.local_updated_at,
+      remoteUpdatedAt: row.remote_updated_at,
+      remoteActor: row.remote_actor,
+      status: row.status,
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+    };
+  }
+
+  createSyncConflict(input: {
+    id: string;
+    projectId: string;
+    documentId: string;
+    documentTitle: string;
+    localPlainText: string;
+    remotePlainText: string;
+    localUpdatedAt: string;
+    remoteUpdatedAt: string;
+    remoteActor: string;
+    nowIso: string;
+  }): SyncConflictRecord {
+    this.db
+      .prepare(
+        `INSERT INTO project_sync_conflicts (id, project_id, document_id, document_title, local_plain_text, remote_plain_text, local_updated_at, remote_updated_at, remote_actor, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.documentId,
+        input.documentTitle,
+        input.localPlainText,
+        input.remotePlainText,
+        input.localUpdatedAt,
+        input.remoteUpdatedAt,
+        input.remoteActor,
+        input.nowIso,
+      );
+    return this.getSyncConflict(input.id)!;
+  }
+
+  resolveSyncConflictRecord(input: {
+    conflictId: string;
+    status: SyncConflictStatus;
+    resolvedAt: string;
+  }): SyncConflictRecord {
+    const existing = this.getSyncConflict(input.conflictId);
+    if (!existing) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Sync conflict "${input.conflictId}" not found.`);
+    }
+    this.db
+      .prepare('UPDATE project_sync_conflicts SET status = ?, resolved_at = ? WHERE id = ?')
+      .run(input.status, input.resolvedAt, input.conflictId);
+    return this.getSyncConflict(input.conflictId)!;
   }
 
   close(): void {

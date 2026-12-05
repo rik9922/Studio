@@ -65,6 +65,15 @@ interface StudioStoreState {
     title: string,
     kind: 'part' | 'chapter' | 'section' | 'frontmatter' | 'backmatter',
   ) => Promise<void>;
+  updateSection: (
+    documentId: string,
+    sectionId: string,
+    patch: { title?: string; moveDirection?: 'up' | 'down' },
+  ) => Promise<void>;
+  deleteSection: (documentId: string, sectionId: string) => Promise<void>;
+  refreshActiveDocuments: () => Promise<void>;
+  restoreArchive: (archivePath: string, newTitle?: string) => Promise<void>;
+  setSaveState: (saveState: SaveState) => void;
   openTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
   setView: (view: AppView) => void;
@@ -75,6 +84,30 @@ interface StudioStoreState {
 }
 
 const MAX_OPEN_TABS = 32;
+
+const STATIC_WORKSPACE_TABS = new Set([
+  'overview',
+  'package',
+  'search',
+  'assets',
+  'import',
+  'publish',
+  'composition',
+  'preview3d',
+  'research',
+  'review',
+  'extensions',
+  'sync',
+]);
+
+function filterValidProjectTabs(
+  tabIds: string[],
+  documents: ReadonlyArray<{ id: string }>,
+): string[] {
+  return tabIds.filter(
+    (id) => STATIC_WORKSPACE_TABS.has(id) || documents.some((d) => `doc:${d.id}` === id),
+  );
+}
 let layoutRequestSeq = 0;
 let preferencesRequestSeq = 0;
 
@@ -263,12 +296,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       const recents = await invokeCommand('workspace.listRecents', {});
       const initialTab = opened.documents[0] ? `doc:${opened.documents[0].id}` : 'overview';
       const currentLayout = get().layout;
-      const validExistingTabs = currentLayout.openTabIds.filter(
-        (id) =>
-          id === 'overview' ||
-          id === 'package' ||
-          opened.documents.some((d) => `doc:${d.id}` === id),
-      );
+      const validExistingTabs = filterValidProjectTabs(currentLayout.openTabIds, opened.documents);
       const openTabIds =
         validExistingTabs.length > 0
           ? validExistingTabs
@@ -310,12 +338,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       const recents = await invokeCommand('workspace.listRecents', {});
       const initialTab = opened.documents[0] ? `doc:${opened.documents[0].id}` : 'overview';
       const currentLayout = get().layout;
-      const validExistingTabs = currentLayout.openTabIds.filter(
-        (id) =>
-          id === 'overview' ||
-          id === 'package' ||
-          opened.documents.some((d) => `doc:${d.id}` === id),
-      );
+      const validExistingTabs = filterValidProjectTabs(currentLayout.openTabIds, opened.documents);
       const openTabIds =
         validExistingTabs.length > 0
           ? validExistingTabs
@@ -595,6 +618,104 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     } catch (err) {
       set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
     }
+  },
+
+  async updateSection(documentId, sectionId, patch) {
+    const active = get().activeProject;
+    if (!active) return;
+    set({ saveState: 'Saving', bannerError: null });
+    try {
+      await invokeCommand('document.updateSection', {
+        projectId: active.manifest.projectId,
+        documentId,
+        sectionId,
+        ...patch,
+      });
+      const docs = await invokeCommand('document.list', {
+        projectId: active.manifest.projectId,
+      });
+      set({
+        activeProject: { ...active, documents: docs },
+        saveState: 'Saved',
+      });
+    } catch (err) {
+      set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
+    }
+  },
+
+  async deleteSection(documentId, sectionId) {
+    const active = get().activeProject;
+    if (!active) return;
+    set({ saveState: 'Saving', bannerError: null });
+    try {
+      await invokeCommand('document.deleteSection', {
+        projectId: active.manifest.projectId,
+        documentId,
+        sectionId,
+      });
+      const docs = await invokeCommand('document.list', {
+        projectId: active.manifest.projectId,
+      });
+      set({
+        activeProject: { ...active, documents: docs },
+        saveState: 'Saved',
+      });
+    } catch (err) {
+      set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
+    }
+  },
+
+  async refreshActiveDocuments() {
+    const active = get().activeProject;
+    if (!active) return;
+    try {
+      const [docs, recents] = await Promise.all([
+        invokeCommand('document.list', { projectId: active.manifest.projectId }),
+        invokeCommand('workspace.listRecents', {}),
+      ]);
+      set({ activeProject: { ...active, documents: docs }, recents });
+    } catch (err) {
+      set({ bannerError: getErrorMessage(err) });
+    }
+  },
+
+  async restoreArchive(archivePath, newTitle) {
+    set({ loading: true, bannerError: null, bannerInfo: null });
+    try {
+      const previousActive = get().activeProject;
+      const opened = await invokeCommand('backup.restoreArchive', {
+        archivePath,
+        ...(newTitle?.trim() ? { newTitle: newTitle.trim() } : {}),
+      });
+      if (previousActive && previousActive.manifest.projectId !== opened.manifest.projectId) {
+        await invokeCommand('project.close', {
+          projectId: previousActive.manifest.projectId,
+        }).catch(() => {});
+      }
+      const recents = await invokeCommand('workspace.listRecents', {});
+      const initialTab = opened.documents[0] ? `doc:${opened.documents[0].id}` : 'overview';
+      const openTabIds = initialTab === 'overview' ? ['overview'] : ['overview', initialTab];
+      const persistedLayout = await invokeCommand('workspace.saveLayout', {
+        openTabIds,
+        activeTabId: initialTab,
+      });
+      set({
+        loading: false,
+        activeProject: opened,
+        recents,
+        layout: persistedLayout,
+        saveState: opened.readOnly ? 'Read-only' : 'Saved',
+        bannerInfo: `Restored project "${opened.manifest.title}" from verified archive.`,
+        view: 'workspace',
+      });
+    } catch (err) {
+      set({ loading: false, bannerError: getErrorMessage(err) });
+      throw err;
+    }
+  },
+
+  setSaveState(saveState) {
+    set({ saveState });
   },
 
   async openTab(tabId) {

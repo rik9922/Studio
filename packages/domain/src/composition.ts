@@ -1,0 +1,147 @@
+import type {
+  CompositionFrame,
+  CompositionPage,
+  CompositionPreflightIssue,
+  CompositionPreflightReport,
+} from '@ucs/contracts';
+
+/**
+ * Pure domain helpers for Composition Studio (M6 / ADR-008):
+ * Grid snapping, geometric overlap collision, margin/bleed bounds checking, and text-overflow estimation.
+ */
+export function snapMmToGrid(valueMm: number, gridStepMm: number): number {
+  if (!Number.isFinite(gridStepMm) || gridStepMm <= 0) {
+    return Math.round(valueMm * 100) / 100;
+  }
+  const snapped = Math.round(valueMm / gridStepMm) * gridStepMm;
+  return Math.round(snapped * 100) / 100;
+}
+
+function framesOverlap(a: CompositionFrame, b: CompositionFrame): boolean {
+  const ax2 = a.xMm + a.widthMm;
+  const ay2 = a.yMm + a.heightMm;
+  const bx2 = b.xMm + b.widthMm;
+  const by2 = b.yMm + b.heightMm;
+  return a.xMm < bx2 && ax2 > b.xMm && a.yMm < by2 && ay2 > b.yMm;
+}
+
+function estimateTextCapacityChars(frame: CompositionFrame): number {
+  const fontPt = frame.fontSizePt > 0 ? frame.fontSizePt : 11;
+  // Approximate conversion: 1 pt = 0.3528 mm; avg char width ~0.55 em; line height ~1.35 em
+  const charWidthMm = Math.max(1.2, fontPt * 0.3528 * 0.55);
+  const lineHeightMm = Math.max(2.5, fontPt * 0.3528 * 1.35);
+  const cols = Math.max(1, frame.columns || 1);
+  const effectiveWidthMm = Math.max(4, frame.widthMm - (cols - 1) * 4);
+  const charsPerLine = Math.max(4, Math.floor(effectiveWidthMm / charWidthMm));
+  const lines = Math.max(1, Math.floor(frame.heightMm / lineHeightMm));
+  return charsPerLine * lines;
+}
+
+export function evaluateCompositionPreflight(
+  pages: readonly CompositionPage[],
+  validAssetIds: ReadonlySet<string>,
+  nowIso: string = new Date().toISOString(),
+): CompositionPreflightReport {
+  const issues: CompositionPreflightIssue[] = [];
+  let frameCount = 0;
+
+  for (const page of pages) {
+    const visibleFrames = page.frames.filter((f) => f.visible);
+    frameCount += page.frames.length;
+
+    const minX = -page.bleedMm;
+    const minY = -page.bleedMm;
+    const maxX = page.widthMm + page.bleedMm;
+    const maxY = page.heightMm + page.bleedMm;
+
+    const safeLeft = page.pageNumber % 2 === 1 ? page.marginInsideMm : page.marginOutsideMm;
+    const safeRight =
+      page.widthMm - (page.pageNumber % 2 === 1 ? page.marginOutsideMm : page.marginInsideMm);
+    const safeTop = page.marginTopMm;
+    const safeBottom = page.heightMm - page.marginBottomMm;
+
+    for (const frame of visibleFrames) {
+      const fx2 = frame.xMm + frame.widthMm;
+      const fy2 = frame.yMm + frame.heightMm;
+
+      if (frame.xMm < minX || frame.yMm < minY || fx2 > maxX || fy2 > maxY) {
+        issues.push({
+          severity: 'error',
+          code: 'OUT_OF_BOUNDS',
+          pageId: page.id,
+          pageNumber: page.pageNumber,
+          frameId: frame.id,
+          message: `Page ${page.pageNumber}: ${frame.frameType} frame extends outside trim + bleed area.`,
+        });
+      } else if (
+        frame.frameType !== 'shape' &&
+        (frame.xMm < safeLeft - 0.1 ||
+          frame.yMm < safeTop - 0.1 ||
+          fx2 > safeRight + 0.1 ||
+          fy2 > safeBottom + 0.1)
+      ) {
+        issues.push({
+          severity: 'warning',
+          code: 'OUTSIDE_MARGINS',
+          pageId: page.id,
+          pageNumber: page.pageNumber,
+          frameId: frame.id,
+          message: `Page ${page.pageNumber}: ${frame.frameType} frame crosses the safe margin guides.`,
+        });
+      }
+
+      if (frame.frameType === 'image' && (!frame.assetId || !validAssetIds.has(frame.assetId))) {
+        issues.push({
+          severity: 'error',
+          code: 'ASSET_MISSING',
+          pageId: page.id,
+          pageNumber: page.pageNumber,
+          frameId: frame.id,
+          message: `Page ${page.pageNumber}: image frame is missing or references an unavailable asset.`,
+        });
+      }
+
+      if (
+        (frame.frameType === 'text' || frame.frameType === 'caption') &&
+        frame.textContent &&
+        frame.textContent.length > estimateTextCapacityChars(frame)
+      ) {
+        issues.push({
+          severity: 'warning',
+          code: 'TEXT_OVERFLOW',
+          pageId: page.id,
+          pageNumber: page.pageNumber,
+          frameId: frame.id,
+          message: `Page ${page.pageNumber}: ${frame.frameType} frame text (${frame.textContent.length} chars) may overflow its frame box.`,
+        });
+      }
+    }
+
+    // Check overlaps among non-shape content frames
+    const contentFrames = visibleFrames.filter((f) => f.frameType !== 'shape');
+    for (let i = 0; i < contentFrames.length; i += 1) {
+      for (let j = i + 1; j < contentFrames.length; j += 1) {
+        const a = contentFrames[i]!;
+        const b = contentFrames[j]!;
+        if (framesOverlap(a, b)) {
+          issues.push({
+            severity: 'warning',
+            code: 'FRAME_OVERLAP',
+            pageId: page.id,
+            pageNumber: page.pageNumber,
+            frameId: a.id,
+            message: `Page ${page.pageNumber}: ${a.frameType} frame overlaps another ${b.frameType} frame.`,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    checkedAt: nowIso,
+    ok: !issues.some((i) => i.severity === 'error'),
+    pageCount: pages.length,
+    frameCount,
+    issues,
+  };
+}

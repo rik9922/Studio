@@ -2,16 +2,45 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
+  EditionProfileConfigSchema,
+  ManuscriptDocumentSchema,
   PROJECT_DB_SCHEMA_VERSION,
   StudioError,
+  type AssetRecord,
+  type CompositionFrame,
+  type CompositionFrameType,
+  type CompositionPage,
   type DocumentSummary,
   type DocumentType,
+  type EditionProfile,
+  type EditionProfileConfig,
+  type EditionTarget,
+  type EditorialGate,
+  type EditorialGateStage,
+  type ExportJobRecord,
+  type ExportValidationReport,
+  type ImportConversionReport,
+  type ImportJobRecord,
+  type ManuscriptDocument,
   type ProjectManifest,
+  type ResearchAnnotation,
+  type ResearchAnnotationKind,
+  type ResearchSource,
+  type ResearchSourceType,
+  type ReviewComment,
+  type ReviewSuggestion,
+  type ReviewSuggestionStatus,
+  type ReviewThread,
+  type RevisionSource,
+  type RevisionSummary,
+  type SearchHit,
   type SectionKind,
   type SectionSummary,
   type StarterStructure,
 } from '@ucs/contracts';
 import {
+  DEFAULT_EDITION_CONFIG,
+  createStarterManuscriptDocument,
   generateUuidV7,
   type ProjectDatabaseFactory,
   type ProjectDatabaseHandle,
@@ -148,6 +177,149 @@ const PROJECT_MIGRATIONS: SqliteMigration[] = [
           body,
           tokenize = 'unicode61'
         );
+      `);
+    },
+  },
+  {
+    version: 2,
+    id: '002_research_and_review',
+    description:
+      'M8 Research Studio sources/annotations, Review threads/suggestions, and editorial gates',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS research_sources (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          source_type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          authors_json TEXT NOT NULL,
+          publisher TEXT,
+          publication_date TEXT,
+          url TEXT,
+          asset_id TEXT,
+          identifier TEXT,
+          language TEXT NOT NULL DEFAULT 'en',
+          license_note TEXT,
+          provenance TEXT,
+          accessed_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS research_annotations (
+          id TEXT PRIMARY KEY,
+          source_id TEXT NOT NULL REFERENCES research_sources(id) ON DELETE CASCADE,
+          document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+          node_id TEXT,
+          kind TEXT NOT NULL,
+          locator TEXT,
+          quote_text TEXT,
+          note_text TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_research_annotations_source ON research_annotations(source_id);
+        CREATE INDEX IF NOT EXISTS idx_research_annotations_doc ON research_annotations(document_id);
+
+        CREATE TABLE IF NOT EXISTS review_threads (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          anchor_node_id TEXT,
+          anchor_quote TEXT,
+          status TEXT NOT NULL,
+          author_name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_review_threads_doc ON review_threads(document_id);
+
+        CREATE TABLE IF NOT EXISTS review_comments (
+          id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL REFERENCES review_threads(id) ON DELETE CASCADE,
+          author_name TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS review_suggestions (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          target_node_id TEXT,
+          original_text TEXT NOT NULL,
+          proposed_text TEXT NOT NULL,
+          status TEXT NOT NULL,
+          author_name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          resolved_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_review_suggestions_doc ON review_suggestions(document_id);
+
+        CREATE TABLE IF NOT EXISTS editorial_gates (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          edition_profile_id TEXT REFERENCES edition_profiles(id) ON DELETE CASCADE,
+          stage TEXT NOT NULL,
+          approved_by TEXT,
+          notes TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        UPDATE project_meta SET value = '2' WHERE key = 'schema_version';
+      `);
+    },
+  },
+  {
+    version: 3,
+    id: '003_composition_studio',
+    description: 'M6 Composition Studio pages and ordered spatial frames',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS composition_pages (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          edition_profile_id TEXT REFERENCES edition_profiles(id) ON DELETE SET NULL,
+          page_number INTEGER NOT NULL,
+          master_name TEXT NOT NULL,
+          width_mm REAL NOT NULL,
+          height_mm REAL NOT NULL,
+          margin_top_mm REAL NOT NULL,
+          margin_bottom_mm REAL NOT NULL,
+          margin_inside_mm REAL NOT NULL,
+          margin_outside_mm REAL NOT NULL,
+          bleed_mm REAL NOT NULL DEFAULT 3,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_composition_pages_num ON composition_pages(page_number);
+
+        CREATE TABLE IF NOT EXISTS composition_frames (
+          id TEXT PRIMARY KEY,
+          page_id TEXT NOT NULL REFERENCES composition_pages(id) ON DELETE CASCADE,
+          frame_type TEXT NOT NULL,
+          x_mm REAL NOT NULL,
+          y_mm REAL NOT NULL,
+          width_mm REAL NOT NULL,
+          height_mm REAL NOT NULL,
+          z_index INTEGER NOT NULL DEFAULT 0,
+          locked INTEGER NOT NULL DEFAULT 0,
+          visible INTEGER NOT NULL DEFAULT 1,
+          columns INTEGER NOT NULL DEFAULT 1,
+          text_content TEXT,
+          asset_id TEXT,
+          fill_color TEXT,
+          stroke_color TEXT,
+          font_size_pt REAL NOT NULL DEFAULT 11
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_composition_frames_page ON composition_frames(page_id, z_index);
+
+        UPDATE project_meta SET value = '3' WHERE key = 'schema_version';
       `);
     },
   },
@@ -472,14 +644,24 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         .prepare('UPDATE documents SET title = ?, language = ?, updated_at = ? WHERE id = ?')
         .run(input.title, nextLang, input.nowIso, input.documentId);
 
-      this.db
-        .prepare('DELETE FROM document_search WHERE document_id = ? AND node_id = ?')
-        .run(input.documentId, input.documentId);
+      // Preserve existing indexed body text while updating title atomically (no duplicate/stale FTS5 rows)
+      const existingSearch = this.db
+        .prepare(
+          'SELECT node_id, body FROM document_search WHERE document_id = ? ORDER BY length(body) DESC LIMIT 1',
+        )
+        .get(input.documentId) as { node_id: string; body: string } | undefined;
+
+      this.db.prepare('DELETE FROM document_search WHERE document_id = ?').run(input.documentId);
       this.db
         .prepare(
           'INSERT INTO document_search (document_id, node_id, title, body) VALUES (?, ?, ?, ?)',
         )
-        .run(input.documentId, input.documentId, input.title, '');
+        .run(
+          input.documentId,
+          existingSearch?.node_id ?? input.documentId,
+          input.title,
+          existingSearch?.body ?? '',
+        );
 
       this.db.exec('COMMIT');
     } catch (err) {
@@ -495,6 +677,10 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM document_search WHERE document_id = ?').run(documentId);
+      this.db
+        .prepare("DELETE FROM asset_references WHERE owner_type = 'document' AND owner_id = ?")
+        .run(documentId);
+      this.db.prepare('DELETE FROM export_jobs WHERE document_id = ?').run(documentId);
       const res = this.db.prepare('DELETE FROM documents WHERE id = ?').run(documentId);
       this.db.exec('COMMIT');
       return Number(res.changes) > 0;
@@ -563,6 +749,1862 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     };
   }
 
+  updateSection(input: {
+    documentId: string;
+    sectionId: string;
+    title?: string;
+    kind?: SectionKind;
+    moveDirection?: 'up' | 'down';
+    nowIso: string;
+  }): SectionSummary[] {
+    this.assertWritable();
+    const doc = this.getDocument(input.documentId);
+    if (!doc) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Document "${input.documentId}" was not found.`);
+    }
+
+    const idx = doc.sections.findIndex((s) => s.id === input.sectionId);
+    if (idx === -1) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Section "${input.sectionId}" was not found.`);
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const target = doc.sections[idx]!;
+      const nextTitle = input.title ?? target.title;
+      const nextKind = input.kind ?? target.kind;
+
+      this.db
+        .prepare('UPDATE sections SET title = ?, kind = ? WHERE id = ? AND document_id = ?')
+        .run(nextTitle, nextKind, input.sectionId, input.documentId);
+
+      if (input.moveDirection) {
+        const swapIdx = input.moveDirection === 'up' ? idx - 1 : idx + 1;
+        if (swapIdx >= 0 && swapIdx < doc.sections.length) {
+          const other = doc.sections[swapIdx]!;
+          // Use temporary negative position to respect UNIQUE(document_id, parent_id, position)
+          this.db.prepare('UPDATE sections SET position = ? WHERE id = ?').run(-999999, target.id);
+          this.db
+            .prepare('UPDATE sections SET position = ? WHERE id = ?')
+            .run(target.position, other.id);
+          this.db
+            .prepare('UPDATE sections SET position = ? WHERE id = ?')
+            .run(other.position, target.id);
+        }
+      }
+
+      this.db
+        .prepare('UPDATE documents SET updated_at = ? WHERE id = ?')
+        .run(input.nowIso, input.documentId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getDocument(input.documentId)!.sections;
+  }
+
+  deleteSection(documentId: string, sectionId: string, nowIso: string): boolean {
+    this.assertWritable();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = this.db
+        .prepare('DELETE FROM sections WHERE id = ? AND document_id = ?')
+        .run(sectionId, documentId);
+      if (Number(res.changes) > 0) {
+        this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(nowIso, documentId);
+      }
+      this.db.exec('COMMIT');
+      return Number(res.changes) > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ============================================================================
+  // M2-M3: Canonical ManuscriptDocument Content, FTS5 Search & Revisions
+  // ============================================================================
+
+  getDocumentContent(documentId: string): {
+    document: ManuscriptDocument;
+    revisionNumber: number;
+    updatedAt: string;
+  } | null {
+    const doc = this.getDocument(documentId);
+    if (!doc) return null;
+
+    const row = this.db
+      .prepare(
+        `SELECT payload_json, updated_at
+         FROM content_nodes
+         WHERE document_id = ? AND parent_node_id IS NULL AND node_type = 'manuscript_root'
+         ORDER BY position ASC
+         LIMIT 1`,
+      )
+      .get(documentId) as { payload_json: string; updated_at: string } | undefined;
+
+    const revRow = this.db
+      .prepare(
+        'SELECT COALESCE(MAX(revision_number), 0) AS max_rev FROM revisions WHERE document_id = ?',
+      )
+      .get(documentId) as { max_rev: number };
+
+    if (!row) {
+      return {
+        document: createStarterManuscriptDocument(doc.title, doc.sections),
+        revisionNumber: Number(revRow.max_rev),
+        updatedAt: doc.updatedAt,
+      };
+    }
+
+    const parsed = ManuscriptDocumentSchema.safeParse(JSON.parse(row.payload_json));
+    if (!parsed.success) {
+      throw new StudioError(
+        'SCHEMA_UNSUPPORTED',
+        `Document "${documentId}" content node failed canonical schema validation.`,
+      );
+    }
+
+    return {
+      document: parsed.data,
+      revisionNumber: Number(revRow.max_rev),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  saveDocumentContent(input: {
+    documentId: string;
+    title: string;
+    document: ManuscriptDocument;
+    plainText: string;
+    assetIds: string[];
+    nowIso: string;
+  }): { updatedAt: string } {
+    this.assertWritable();
+    const doc = this.getDocument(input.documentId);
+    if (!doc) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Document "${input.documentId}" was not found.`);
+    }
+
+    const rootNodeId = `root:${input.documentId}`;
+    const payloadJson = JSON.stringify(input.document);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO content_nodes (id, document_id, section_id, parent_node_id, position, node_type, payload_json, created_at, updated_at)
+           VALUES (?, ?, NULL, NULL, 0, 'manuscript_root', ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             payload_json = excluded.payload_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(rootNodeId, input.documentId, payloadJson, input.nowIso, input.nowIso);
+
+      this.db
+        .prepare('UPDATE documents SET updated_at = ? WHERE id = ?')
+        .run(input.nowIso, input.documentId);
+
+      // Update FTS5 full-text search index atomically
+      this.db.prepare('DELETE FROM document_search WHERE document_id = ?').run(input.documentId);
+      this.db
+        .prepare(
+          'INSERT INTO document_search (document_id, node_id, title, body) VALUES (?, ?, ?, ?)',
+        )
+        .run(input.documentId, rootNodeId, input.title, input.plainText);
+
+      // Sync asset_references for this document (only for assets that exist in assets table)
+      this.db
+        .prepare("DELETE FROM asset_references WHERE owner_type = 'document' AND owner_id = ?")
+        .run(input.documentId);
+
+      const existsAssetStmt = this.db.prepare('SELECT id FROM assets WHERE id = ?');
+      const insertRefStmt = this.db.prepare(
+        `INSERT OR IGNORE INTO asset_references (id, asset_id, owner_type, owner_id, role, created_at)
+         VALUES (?, ?, 'document', ?, 'embedded-image', ?)`,
+      );
+      for (const assetId of input.assetIds) {
+        const found = existsAssetStmt.get(assetId) as { id: string } | undefined;
+        if (found) {
+          insertRefStmt.run(generateUuidV7(), assetId, input.documentId, input.nowIso);
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return { updatedAt: input.nowIso };
+  }
+
+  searchDocuments(query: string, limit: number): SearchHit[] {
+    // Sanitize FTS5 query into safe prefix/phrase tokens so punctuation never causes syntax errors
+    const tokens = query
+      .trim()
+      .split(/\s+/)
+      .map((t) => t.replace(/[^0-9A-Za-z_\u00C0-\u024F\u0400-\u04FF\u4E00-\u9FFF-]/g, ''))
+      .filter((t) => t.length > 0);
+    if (tokens.length === 0) return [];
+
+    const ftsQuery = tokens.map((t) => `"${t}"*`).join(' AND ');
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+           ds.document_id,
+           d.title AS document_title,
+           ds.node_id,
+           snippet(document_search, 3, '«', '»', '…', 24) AS body_snippet,
+           snippet(document_search, 2, '«', '»', '…', 12) AS title_snippet,
+           bm25(document_search) AS rank
+         FROM document_search ds
+         JOIN documents d ON d.id = ds.document_id
+         WHERE document_search MATCH ?
+         ORDER BY rank ASC
+         LIMIT ?`,
+      )
+      .all(ftsQuery, limit) as Array<{
+      document_id: string;
+      document_title: string;
+      node_id: string;
+      body_snippet: string;
+      title_snippet: string;
+      rank: number;
+    }>;
+
+    return rows.map((r) => ({
+      documentId: r.document_id,
+      documentTitle: r.document_title,
+      nodeId: r.node_id,
+      snippet: r.body_snippet?.trim() ? r.body_snippet : r.title_snippet || r.document_title,
+      rank: Number(r.rank),
+    }));
+  }
+
+  listRevisions(documentId: string): RevisionSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, document_id, parent_revision_id, revision_number, snapshot_path, snapshot_sha256, source, created_at
+         FROM revisions
+         WHERE document_id = ?
+         ORDER BY revision_number DESC`,
+      )
+      .all(documentId) as Array<{
+      id: string;
+      document_id: string;
+      parent_revision_id: string | null;
+      revision_number: number;
+      snapshot_path: string;
+      snapshot_sha256: string;
+      source: RevisionSource;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      documentId: r.document_id,
+      parentRevisionId: r.parent_revision_id,
+      revisionNumber: r.revision_number,
+      snapshotPath: r.snapshot_path,
+      snapshotSha256: r.snapshot_sha256,
+      source: r.source,
+      createdAt: r.created_at,
+    }));
+  }
+
+  getRevision(revisionId: string): RevisionSummary | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, document_id, parent_revision_id, revision_number, snapshot_path, snapshot_sha256, source, created_at
+         FROM revisions
+         WHERE id = ?`,
+      )
+      .get(revisionId) as
+      | {
+          id: string;
+          document_id: string;
+          parent_revision_id: string | null;
+          revision_number: number;
+          snapshot_path: string;
+          snapshot_sha256: string;
+          source: RevisionSource;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      documentId: r.document_id,
+      parentRevisionId: r.parent_revision_id,
+      revisionNumber: r.revision_number,
+      snapshotPath: r.snapshot_path,
+      snapshotSha256: r.snapshot_sha256,
+      source: r.source,
+      createdAt: r.created_at,
+    };
+  }
+
+  createRevision(input: {
+    id: string;
+    documentId: string;
+    snapshotPath: string;
+    snapshotSha256: string;
+    source: RevisionSource;
+    nowIso: string;
+  }): RevisionSummary {
+    this.assertWritable();
+    let parentId: string | null = null;
+    let nextRevNum = 1;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const latest = this.db
+        .prepare(
+          `SELECT id, revision_number
+           FROM revisions
+           WHERE document_id = ?
+           ORDER BY revision_number DESC
+           LIMIT 1`,
+        )
+        .get(input.documentId) as { id: string; revision_number: number } | undefined;
+
+      if (latest) {
+        parentId = latest.id;
+        nextRevNum = Number(latest.revision_number) + 1;
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO revisions (id, document_id, parent_revision_id, revision_number, snapshot_path, snapshot_sha256, source, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.documentId,
+          parentId,
+          nextRevNum,
+          input.snapshotPath,
+          input.snapshotSha256,
+          input.source,
+          input.nowIso,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      id: input.id,
+      documentId: input.documentId,
+      parentRevisionId: parentId,
+      revisionNumber: nextRevNum,
+      snapshotPath: input.snapshotPath,
+      snapshotSha256: input.snapshotSha256,
+      source: input.source,
+      createdAt: input.nowIso,
+    };
+  }
+
+  // ============================================================================
+  // M4: Assets & Asset References
+  // ============================================================================
+
+  listAssets(): AssetRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id, a.project_id, a.sha256, a.relative_path, a.original_name, a.mime_type,
+                a.byte_size, a.width, a.height, a.created_at,
+                (SELECT COUNT(*) FROM asset_references ar WHERE ar.asset_id = a.id) AS ref_count
+         FROM assets a
+         ORDER BY a.created_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      project_id: string;
+      sha256: string;
+      relative_path: string;
+      original_name: string;
+      mime_type: string;
+      byte_size: number;
+      width: number | null;
+      height: number | null;
+      created_at: string;
+      ref_count: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      sha256: r.sha256,
+      relativePath: r.relative_path,
+      originalName: r.original_name,
+      mimeType: r.mime_type,
+      byteSize: Number(r.byte_size),
+      width: r.width !== null ? Number(r.width) : null,
+      height: r.height !== null ? Number(r.height) : null,
+      createdAt: r.created_at,
+      referenceCount: Number(r.ref_count),
+    }));
+  }
+
+  getAsset(assetId: string): AssetRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT a.id, a.project_id, a.sha256, a.relative_path, a.original_name, a.mime_type,
+                a.byte_size, a.width, a.height, a.created_at,
+                (SELECT COUNT(*) FROM asset_references ar WHERE ar.asset_id = a.id) AS ref_count
+         FROM assets a
+         WHERE a.id = ?`,
+      )
+      .get(assetId) as
+      | {
+          id: string;
+          project_id: string;
+          sha256: string;
+          relative_path: string;
+          original_name: string;
+          mime_type: string;
+          byte_size: number;
+          width: number | null;
+          height: number | null;
+          created_at: string;
+          ref_count: number;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      sha256: r.sha256,
+      relativePath: r.relative_path,
+      originalName: r.original_name,
+      mimeType: r.mime_type,
+      byteSize: Number(r.byte_size),
+      width: r.width !== null ? Number(r.width) : null,
+      height: r.height !== null ? Number(r.height) : null,
+      createdAt: r.created_at,
+      referenceCount: Number(r.ref_count),
+    };
+  }
+
+  getAssetBySha256(sha256: string): AssetRecord | null {
+    const row = this.db.prepare('SELECT id FROM assets WHERE sha256 = ?').get(sha256) as
+      { id: string } | undefined;
+    return row ? this.getAsset(row.id) : null;
+  }
+
+  insertAsset(input: {
+    id: string;
+    projectId: string;
+    sha256: string;
+    relativePath: string;
+    originalName: string;
+    mimeType: string;
+    byteSize: number;
+    width: number | null;
+    height: number | null;
+    nowIso: string;
+  }): AssetRecord {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO assets (id, project_id, sha256, relative_path, original_name, mime_type, byte_size, width, height, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.sha256,
+        input.relativePath,
+        input.originalName,
+        input.mimeType,
+        input.byteSize,
+        input.width,
+        input.height,
+        input.nowIso,
+      );
+    return this.getAsset(input.id)!;
+  }
+
+  deleteAsset(assetId: string): boolean {
+    this.assertWritable();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM asset_references WHERE asset_id = ?').run(assetId);
+      const res = this.db.prepare('DELETE FROM assets WHERE id = ?').run(assetId);
+      this.db.exec('COMMIT');
+      return Number(res.changes) > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listAssetReferences(): Array<{
+    id: string;
+    assetId: string;
+    ownerType: string;
+    ownerId: string;
+    role: string;
+  }> {
+    const rows = this.db
+      .prepare('SELECT id, asset_id, owner_type, owner_id, role FROM asset_references')
+      .all() as Array<{
+      id: string;
+      asset_id: string;
+      owner_type: string;
+      owner_id: string;
+      role: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      assetId: r.asset_id,
+      ownerType: r.owner_type,
+      ownerId: r.owner_id,
+      role: r.role,
+    }));
+  }
+
+  // ============================================================================
+  // M5: Import Jobs
+  // ============================================================================
+
+  insertImportJob(input: {
+    id: string;
+    sourceName: string;
+    sourceSha256: string | null;
+    status: 'completed' | 'partial' | 'failed';
+    report: ImportConversionReport | null;
+    createdAt: string;
+    completedAt: string | null;
+  }): ImportJobRecord {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO import_jobs (id, source_name, source_sha256, status, report_json, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.sourceName,
+        input.sourceSha256,
+        input.status,
+        input.report ? JSON.stringify(input.report) : null,
+        input.createdAt,
+        input.completedAt,
+      );
+    return {
+      id: input.id,
+      sourceName: input.sourceName,
+      sourceSha256: input.sourceSha256,
+      status: input.status,
+      report: input.report,
+      createdAt: input.createdAt,
+      completedAt: input.completedAt,
+    };
+  }
+
+  listImportJobs(): ImportJobRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, source_name, source_sha256, status, report_json, created_at, completed_at
+         FROM import_jobs
+         ORDER BY created_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      source_name: string;
+      source_sha256: string | null;
+      status: 'completed' | 'partial' | 'failed';
+      report_json: string | null;
+      created_at: string;
+      completed_at: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      sourceName: r.source_name,
+      sourceSha256: r.source_sha256,
+      status: r.status,
+      report: r.report_json ? (JSON.parse(r.report_json) as ImportConversionReport) : null,
+      createdAt: r.created_at,
+      completedAt: r.completed_at,
+    }));
+  }
+
+  // ============================================================================
+  // M6-M7: Edition Profiles & Export Jobs
+  // ============================================================================
+
+  listEditionProfiles(): EditionProfile[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, name, target, profile_json, created_at, updated_at
+         FROM edition_profiles
+         ORDER BY created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      project_id: string;
+      name: string;
+      target: EditionTarget;
+      profile_json: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      name: r.name,
+      target: r.target,
+      config: EditionProfileConfigSchema.parse(JSON.parse(r.profile_json)),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getEditionProfile(profileId: string): EditionProfile | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, project_id, name, target, profile_json, created_at, updated_at
+         FROM edition_profiles
+         WHERE id = ?`,
+      )
+      .get(profileId) as
+      | {
+          id: string;
+          project_id: string;
+          name: string;
+          target: EditionTarget;
+          profile_json: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      name: r.name,
+      target: r.target,
+      config: EditionProfileConfigSchema.parse(JSON.parse(r.profile_json)),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  createEditionProfile(input: {
+    id: string;
+    projectId: string;
+    name: string;
+    target: EditionTarget;
+    config: EditionProfileConfig;
+    nowIso: string;
+  }): EditionProfile {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO edition_profiles (id, project_id, name, target, profile_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.name,
+        input.target,
+        JSON.stringify(input.config),
+        input.nowIso,
+        input.nowIso,
+      );
+    return this.getEditionProfile(input.id)!;
+  }
+
+  updateEditionProfile(input: {
+    profileId: string;
+    name?: string;
+    target?: EditionTarget;
+    config?: EditionProfileConfig;
+    nowIso: string;
+  }): EditionProfile {
+    this.assertWritable();
+    const existing = this.getEditionProfile(input.profileId);
+    if (!existing) {
+      throw new StudioError(
+        'DOCUMENT_NOT_FOUND',
+        `Edition profile "${input.profileId}" not found.`,
+      );
+    }
+    const nextName = input.name ?? existing.name;
+    const nextTarget = input.target ?? existing.target;
+    const nextConfig = input.config ?? existing.config;
+
+    this.db
+      .prepare(
+        `UPDATE edition_profiles
+         SET name = ?, target = ?, profile_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextName, nextTarget, JSON.stringify(nextConfig), input.nowIso, input.profileId);
+
+    return this.getEditionProfile(input.profileId)!;
+  }
+
+  deleteEditionProfile(profileId: string): boolean {
+    this.assertWritable();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('UPDATE export_jobs SET edition_profile_id = NULL WHERE edition_profile_id = ?')
+        .run(profileId);
+      const res = this.db.prepare('DELETE FROM edition_profiles WHERE id = ?').run(profileId);
+      this.db.exec('COMMIT');
+      return Number(res.changes) > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  insertExportJob(input: {
+    id: string;
+    documentId: string;
+    editionProfileId: string | null;
+    snapshotRevisionId: string | null;
+    targetFormat: 'pdf' | 'epub' | 'html' | 'markdown' | 'docx';
+    status: 'completed' | 'failed';
+    outputPath: string | null;
+    report: ExportValidationReport | null;
+    createdAt: string;
+    completedAt: string | null;
+  }): ExportJobRecord {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO export_jobs (id, document_id, edition_profile_id, snapshot_revision_id, target_format, status, output_path, report_json, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.documentId,
+        input.editionProfileId,
+        input.snapshotRevisionId,
+        input.targetFormat,
+        input.status,
+        input.outputPath,
+        input.report ? JSON.stringify(input.report) : null,
+        input.createdAt,
+        input.completedAt,
+      );
+    return {
+      id: input.id,
+      documentId: input.documentId,
+      editionProfileId: input.editionProfileId,
+      snapshotRevisionId: input.snapshotRevisionId,
+      targetFormat: input.targetFormat,
+      status: input.status,
+      outputPath: input.outputPath,
+      report: input.report,
+      createdAt: input.createdAt,
+      completedAt: input.completedAt,
+    };
+  }
+
+  listExportJobs(): ExportJobRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, document_id, edition_profile_id, snapshot_revision_id, target_format, status, output_path, report_json, created_at, completed_at
+         FROM export_jobs
+         ORDER BY created_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      document_id: string;
+      edition_profile_id: string | null;
+      snapshot_revision_id: string | null;
+      target_format: 'pdf' | 'epub' | 'html' | 'markdown' | 'docx';
+      status: 'completed' | 'failed';
+      output_path: string | null;
+      report_json: string | null;
+      created_at: string;
+      completed_at: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      documentId: r.document_id,
+      editionProfileId: r.edition_profile_id,
+      snapshotRevisionId: r.snapshot_revision_id,
+      targetFormat: r.target_format,
+      status: r.status,
+      outputPath: r.output_path,
+      report: r.report_json ? (JSON.parse(r.report_json) as ExportValidationReport) : null,
+      createdAt: r.created_at,
+      completedAt: r.completed_at,
+    }));
+  }
+
+  private hasTable(tableName: string): boolean {
+    const row = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName) as { name: string } | undefined;
+    return Boolean(row);
+  }
+
+  listResearchSources(): ResearchSource[] {
+    if (!this.hasTable('research_sources')) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, source_type, title, authors_json, publisher, publication_date, url, asset_id, identifier, language, license_note, provenance, accessed_at, created_at, updated_at
+         FROM research_sources
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      project_id: string;
+      source_type: ResearchSourceType;
+      title: string;
+      authors_json: string;
+      publisher: string | null;
+      publication_date: string | null;
+      url: string | null;
+      asset_id: string | null;
+      identifier: string | null;
+      language: string;
+      license_note: string | null;
+      provenance: string | null;
+      accessed_at: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      sourceType: r.source_type,
+      title: r.title,
+      authors: JSON.parse(r.authors_json) as string[],
+      publisher: r.publisher,
+      publicationDate: r.publication_date,
+      url: r.url,
+      assetId: r.asset_id,
+      identifier: r.identifier,
+      language: r.language,
+      licenseNote: r.license_note,
+      provenance: r.provenance,
+      accessedAt: r.accessed_at,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getResearchSource(sourceId: string): ResearchSource | null {
+    if (!this.hasTable('research_sources')) return null;
+    const r = this.db
+      .prepare(
+        `SELECT id, project_id, source_type, title, authors_json, publisher, publication_date, url, asset_id, identifier, language, license_note, provenance, accessed_at, created_at, updated_at
+         FROM research_sources
+         WHERE id = ?`,
+      )
+      .get(sourceId) as
+      | {
+          id: string;
+          project_id: string;
+          source_type: ResearchSourceType;
+          title: string;
+          authors_json: string;
+          publisher: string | null;
+          publication_date: string | null;
+          url: string | null;
+          asset_id: string | null;
+          identifier: string | null;
+          language: string;
+          license_note: string | null;
+          provenance: string | null;
+          accessed_at: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      sourceType: r.source_type,
+      title: r.title,
+      authors: JSON.parse(r.authors_json) as string[],
+      publisher: r.publisher,
+      publicationDate: r.publication_date,
+      url: r.url,
+      assetId: r.asset_id,
+      identifier: r.identifier,
+      language: r.language,
+      licenseNote: r.license_note,
+      provenance: r.provenance,
+      accessedAt: r.accessed_at,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  createResearchSource(input: {
+    id: string;
+    projectId: string;
+    sourceType: ResearchSourceType;
+    title: string;
+    authors: string[];
+    publisher: string | null;
+    publicationDate: string | null;
+    url: string | null;
+    assetId: string | null;
+    identifier: string | null;
+    language: string;
+    licenseNote: string | null;
+    provenance: string | null;
+    nowIso: string;
+  }): ResearchSource {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO research_sources (
+          id, project_id, source_type, title, authors_json, publisher, publication_date, url, asset_id, identifier, language, license_note, provenance, accessed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.sourceType,
+        input.title,
+        JSON.stringify(input.authors),
+        input.publisher,
+        input.publicationDate,
+        input.url,
+        input.assetId,
+        input.identifier,
+        input.language,
+        input.licenseNote,
+        input.provenance,
+        input.nowIso,
+        input.nowIso,
+        input.nowIso,
+      );
+
+    return this.getResearchSource(input.id)!;
+  }
+
+  updateResearchSource(input: {
+    sourceId: string;
+    sourceType?: ResearchSourceType;
+    title?: string;
+    authors?: string[];
+    publisher?: string | null;
+    publicationDate?: string | null;
+    url?: string | null;
+    assetId?: string | null;
+    identifier?: string | null;
+    language?: string;
+    licenseNote?: string | null;
+    provenance?: string | null;
+    nowIso: string;
+  }): ResearchSource {
+    this.assertWritable();
+    const existing = this.getResearchSource(input.sourceId);
+    if (!existing) {
+      throw new StudioError('VALIDATION_ERROR', `Research source "${input.sourceId}" not found.`);
+    }
+
+    const nextSourceType = input.sourceType ?? existing.sourceType;
+    const nextTitle = input.title ?? existing.title;
+    const nextAuthors = input.authors ?? existing.authors;
+    const nextPublisher = input.publisher !== undefined ? input.publisher : existing.publisher;
+    const nextPubDate =
+      input.publicationDate !== undefined ? input.publicationDate : existing.publicationDate;
+    const nextUrl = input.url !== undefined ? input.url : existing.url;
+    const nextAssetId = input.assetId !== undefined ? input.assetId : existing.assetId;
+    const nextIdentifier = input.identifier !== undefined ? input.identifier : existing.identifier;
+    const nextLanguage = input.language ?? existing.language;
+    const nextLicense = input.licenseNote !== undefined ? input.licenseNote : existing.licenseNote;
+    const nextProvenance = input.provenance !== undefined ? input.provenance : existing.provenance;
+
+    this.db
+      .prepare(
+        `UPDATE research_sources
+         SET source_type = ?, title = ?, authors_json = ?, publisher = ?, publication_date = ?, url = ?, asset_id = ?, identifier = ?, language = ?, license_note = ?, provenance = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextSourceType,
+        nextTitle,
+        JSON.stringify(nextAuthors),
+        nextPublisher,
+        nextPubDate,
+        nextUrl,
+        nextAssetId,
+        nextIdentifier,
+        nextLanguage,
+        nextLicense,
+        nextProvenance,
+        input.nowIso,
+        input.sourceId,
+      );
+
+    return this.getResearchSource(input.sourceId)!;
+  }
+
+  deleteResearchSource(sourceId: string): boolean {
+    this.assertWritable();
+    const res = this.db.prepare('DELETE FROM research_sources WHERE id = ?').run(sourceId);
+    return Number(res.changes) > 0;
+  }
+
+  listResearchAnnotations(filter?: {
+    sourceId?: string;
+    documentId?: string;
+  }): ResearchAnnotation[] {
+    if (!this.hasTable('research_annotations')) return [];
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter?.sourceId) {
+      clauses.push('source_id = ?');
+      params.push(filter.sourceId);
+    }
+    if (filter?.documentId) {
+      clauses.push('document_id = ?');
+      params.push(filter.documentId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT id, source_id, document_id, node_id, kind, locator, quote_text, note_text, created_at, updated_at
+         FROM research_annotations
+         ${whereSql}
+         ORDER BY created_at DESC`,
+      )
+      .all(...params) as Array<{
+      id: string;
+      source_id: string;
+      document_id: string | null;
+      node_id: string | null;
+      kind: ResearchAnnotationKind;
+      locator: string | null;
+      quote_text: string | null;
+      note_text: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      sourceId: r.source_id,
+      documentId: r.document_id,
+      nodeId: r.node_id,
+      kind: r.kind,
+      locator: r.locator,
+      quoteText: r.quote_text,
+      noteText: r.note_text,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  createResearchAnnotation(input: {
+    id: string;
+    sourceId: string;
+    documentId: string | null;
+    nodeId: string | null;
+    kind: ResearchAnnotationKind;
+    locator: string | null;
+    quoteText: string | null;
+    noteText: string;
+    nowIso: string;
+  }): ResearchAnnotation {
+    this.assertWritable();
+    if (!this.getResearchSource(input.sourceId)) {
+      throw new StudioError('VALIDATION_ERROR', `Research source "${input.sourceId}" not found.`);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO research_annotations (
+          id, source_id, document_id, node_id, kind, locator, quote_text, note_text, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.sourceId,
+        input.documentId,
+        input.nodeId,
+        input.kind,
+        input.locator,
+        input.quoteText,
+        input.noteText,
+        input.nowIso,
+        input.nowIso,
+      );
+
+    return {
+      id: input.id,
+      sourceId: input.sourceId,
+      documentId: input.documentId,
+      nodeId: input.nodeId,
+      kind: input.kind,
+      locator: input.locator,
+      quoteText: input.quoteText,
+      noteText: input.noteText,
+      createdAt: input.nowIso,
+      updatedAt: input.nowIso,
+    };
+  }
+
+  deleteResearchAnnotation(annotationId: string): boolean {
+    this.assertWritable();
+    const res = this.db.prepare('DELETE FROM research_annotations WHERE id = ?').run(annotationId);
+    return Number(res.changes) > 0;
+  }
+
+  private hydrateThread(row: {
+    id: string;
+    project_id: string;
+    document_id: string;
+    anchor_node_id: string | null;
+    anchor_quote: string | null;
+    status: 'open' | 'resolved';
+    author_name: string;
+    created_at: string;
+    updated_at: string;
+  }): ReviewThread {
+    const commentRows = this.db
+      .prepare(
+        `SELECT id, thread_id, author_name, body, created_at
+         FROM review_comments
+         WHERE thread_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(row.id) as Array<{
+      id: string;
+      thread_id: string;
+      author_name: string;
+      body: string;
+      created_at: string;
+    }>;
+
+    const comments: ReviewComment[] = commentRows.map((c) => ({
+      id: c.id,
+      threadId: c.thread_id,
+      authorName: c.author_name,
+      body: c.body,
+      createdAt: c.created_at,
+    }));
+
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      documentId: row.document_id,
+      anchorNodeId: row.anchor_node_id,
+      anchorQuote: row.anchor_quote,
+      anchorStatus: 'active',
+      status: row.status,
+      authorName: row.author_name,
+      comments,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listReviewThreads(documentId?: string): ReviewThread[] {
+    if (!this.hasTable('review_threads')) return [];
+    const rows = (
+      documentId
+        ? this.db
+            .prepare(
+              `SELECT id, project_id, document_id, anchor_node_id, anchor_quote, status, author_name, created_at, updated_at
+               FROM review_threads
+               WHERE document_id = ?
+               ORDER BY updated_at DESC`,
+            )
+            .all(documentId)
+        : this.db
+            .prepare(
+              `SELECT id, project_id, document_id, anchor_node_id, anchor_quote, status, author_name, created_at, updated_at
+               FROM review_threads
+               ORDER BY updated_at DESC`,
+            )
+            .all()
+    ) as Array<{
+      id: string;
+      project_id: string;
+      document_id: string;
+      anchor_node_id: string | null;
+      anchor_quote: string | null;
+      status: 'open' | 'resolved';
+      author_name: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => this.hydrateThread(r));
+  }
+
+  getReviewThread(threadId: string): ReviewThread | null {
+    if (!this.hasTable('review_threads')) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, project_id, document_id, anchor_node_id, anchor_quote, status, author_name, created_at, updated_at
+         FROM review_threads
+         WHERE id = ?`,
+      )
+      .get(threadId) as
+      | {
+          id: string;
+          project_id: string;
+          document_id: string;
+          anchor_node_id: string | null;
+          anchor_quote: string | null;
+          status: 'open' | 'resolved';
+          author_name: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    return row ? this.hydrateThread(row) : null;
+  }
+
+  createReviewThread(input: {
+    id: string;
+    commentId: string;
+    projectId: string;
+    documentId: string;
+    anchorNodeId: string | null;
+    anchorQuote: string | null;
+    authorName: string;
+    body: string;
+    nowIso: string;
+  }): ReviewThread {
+    this.assertWritable();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO review_threads (
+            id, project_id, document_id, anchor_node_id, anchor_quote, status, author_name, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.projectId,
+          input.documentId,
+          input.anchorNodeId,
+          input.anchorQuote,
+          input.authorName,
+          input.nowIso,
+          input.nowIso,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO review_comments (id, thread_id, author_name, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(input.commentId, input.id, input.authorName, input.body, input.nowIso);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getReviewThread(input.id)!;
+  }
+
+  addReviewComment(input: {
+    id: string;
+    threadId: string;
+    authorName: string;
+    body: string;
+    nowIso: string;
+  }): ReviewThread {
+    this.assertWritable();
+    const existing = this.getReviewThread(input.threadId);
+    if (!existing) {
+      throw new StudioError('VALIDATION_ERROR', `Review thread "${input.threadId}" not found.`);
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO review_comments (id, thread_id, author_name, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(input.id, input.threadId, input.authorName, input.body, input.nowIso);
+
+      this.db
+        .prepare('UPDATE review_threads SET updated_at = ? WHERE id = ?')
+        .run(input.nowIso, input.threadId);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getReviewThread(input.threadId)!;
+  }
+
+  setReviewThreadStatus(input: {
+    threadId: string;
+    status: 'open' | 'resolved';
+    nowIso: string;
+  }): ReviewThread {
+    this.assertWritable();
+    const existing = this.getReviewThread(input.threadId);
+    if (!existing) {
+      throw new StudioError('VALIDATION_ERROR', `Review thread "${input.threadId}" not found.`);
+    }
+    this.db
+      .prepare('UPDATE review_threads SET status = ?, updated_at = ? WHERE id = ?')
+      .run(input.status, input.nowIso, input.threadId);
+    return this.getReviewThread(input.threadId)!;
+  }
+
+  listReviewSuggestions(documentId?: string): ReviewSuggestion[] {
+    if (!this.hasTable('review_suggestions')) return [];
+    const rows = (
+      documentId
+        ? this.db
+            .prepare(
+              `SELECT id, project_id, document_id, target_node_id, original_text, proposed_text, status, author_name, created_at, resolved_at
+               FROM review_suggestions
+               WHERE document_id = ?
+               ORDER BY created_at DESC`,
+            )
+            .all(documentId)
+        : this.db
+            .prepare(
+              `SELECT id, project_id, document_id, target_node_id, original_text, proposed_text, status, author_name, created_at, resolved_at
+               FROM review_suggestions
+               ORDER BY created_at DESC`,
+            )
+            .all()
+    ) as Array<{
+      id: string;
+      project_id: string;
+      document_id: string;
+      target_node_id: string | null;
+      original_text: string;
+      proposed_text: string;
+      status: ReviewSuggestionStatus;
+      author_name: string;
+      created_at: string;
+      resolved_at: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      documentId: r.document_id,
+      targetNodeId: r.target_node_id,
+      originalText: r.original_text,
+      proposedText: r.proposed_text,
+      status: r.status,
+      authorName: r.author_name,
+      createdAt: r.created_at,
+      resolvedAt: r.resolved_at,
+    }));
+  }
+
+  getReviewSuggestion(suggestionId: string): ReviewSuggestion | null {
+    if (!this.hasTable('review_suggestions')) return null;
+    const r = this.db
+      .prepare(
+        `SELECT id, project_id, document_id, target_node_id, original_text, proposed_text, status, author_name, created_at, resolved_at
+         FROM review_suggestions
+         WHERE id = ?`,
+      )
+      .get(suggestionId) as
+      | {
+          id: string;
+          project_id: string;
+          document_id: string;
+          target_node_id: string | null;
+          original_text: string;
+          proposed_text: string;
+          status: ReviewSuggestionStatus;
+          author_name: string;
+          created_at: string;
+          resolved_at: string | null;
+        }
+      | undefined;
+
+    if (!r) return null;
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      documentId: r.document_id,
+      targetNodeId: r.target_node_id,
+      originalText: r.original_text,
+      proposedText: r.proposed_text,
+      status: r.status,
+      authorName: r.author_name,
+      createdAt: r.created_at,
+      resolvedAt: r.resolved_at,
+    };
+  }
+
+  createReviewSuggestion(input: {
+    id: string;
+    projectId: string;
+    documentId: string;
+    targetNodeId: string | null;
+    originalText: string;
+    proposedText: string;
+    authorName: string;
+    nowIso: string;
+  }): ReviewSuggestion {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO review_suggestions (
+          id, project_id, document_id, target_node_id, original_text, proposed_text, status, author_name, created_at, resolved_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.documentId,
+        input.targetNodeId,
+        input.originalText,
+        input.proposedText,
+        input.authorName,
+        input.nowIso,
+      );
+
+    return this.getReviewSuggestion(input.id)!;
+  }
+
+  updateReviewSuggestionStatus(input: {
+    suggestionId: string;
+    status: ReviewSuggestionStatus;
+    resolvedAt: string | null;
+  }): ReviewSuggestion {
+    this.assertWritable();
+    const existing = this.getReviewSuggestion(input.suggestionId);
+    if (!existing) {
+      throw new StudioError('VALIDATION_ERROR', `Suggestion "${input.suggestionId}" not found.`);
+    }
+    this.db
+      .prepare('UPDATE review_suggestions SET status = ?, resolved_at = ? WHERE id = ?')
+      .run(input.status, input.resolvedAt, input.suggestionId);
+    return this.getReviewSuggestion(input.suggestionId)!;
+  }
+
+  listEditorialGates(): EditorialGate[] {
+    if (!this.hasTable('editorial_gates')) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, edition_profile_id, stage, approved_by, notes, updated_at
+         FROM editorial_gates
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      project_id: string;
+      edition_profile_id: string | null;
+      stage: EditorialGateStage;
+      approved_by: string | null;
+      notes: string | null;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      editionProfileId: r.edition_profile_id,
+      stage: r.stage,
+      approvedBy: r.approved_by,
+      notes: r.notes,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  setEditorialGateStage(input: {
+    id: string;
+    projectId: string;
+    editionProfileId: string | null;
+    stage: EditorialGateStage;
+    approvedBy: string | null;
+    notes: string | null;
+    nowIso: string;
+  }): EditorialGate {
+    this.assertWritable();
+    const existing = (
+      input.editionProfileId
+        ? this.db
+            .prepare(
+              'SELECT id FROM editorial_gates WHERE project_id = ? AND edition_profile_id = ?',
+            )
+            .get(input.projectId, input.editionProfileId)
+        : this.db
+            .prepare(
+              'SELECT id FROM editorial_gates WHERE project_id = ? AND edition_profile_id IS NULL',
+            )
+            .get(input.projectId)
+    ) as { id: string } | undefined;
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE editorial_gates
+           SET stage = ?, approved_by = ?, notes = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(input.stage, input.approvedBy, input.notes, input.nowIso, existing.id);
+      return {
+        id: existing.id,
+        projectId: input.projectId,
+        editionProfileId: input.editionProfileId,
+        stage: input.stage,
+        approvedBy: input.approvedBy,
+        notes: input.notes,
+        updatedAt: input.nowIso,
+      };
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO editorial_gates (
+          id, project_id, edition_profile_id, stage, approved_by, notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.editionProfileId,
+        input.stage,
+        input.approvedBy,
+        input.notes,
+        input.nowIso,
+      );
+
+    return {
+      id: input.id,
+      projectId: input.projectId,
+      editionProfileId: input.editionProfileId,
+      stage: input.stage,
+      approvedBy: input.approvedBy,
+      notes: input.notes,
+      updatedAt: input.nowIso,
+    };
+  }
+
+  // ============================================================================
+  // M6: Composition Pages & Frames Persistence
+  // ============================================================================
+
+  private listFramesForPage(pageId: string): CompositionFrame[] {
+    if (!this.hasTable('composition_frames')) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt
+         FROM composition_frames
+         WHERE page_id = ?
+         ORDER BY z_index ASC, id ASC`,
+      )
+      .all(pageId) as Array<{
+      id: string;
+      page_id: string;
+      frame_type: CompositionFrameType;
+      x_mm: number;
+      y_mm: number;
+      width_mm: number;
+      height_mm: number;
+      z_index: number;
+      locked: number;
+      visible: number;
+      columns: number;
+      text_content: string | null;
+      asset_id: string | null;
+      fill_color: string | null;
+      stroke_color: string | null;
+      font_size_pt: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      pageId: r.page_id,
+      frameType: r.frame_type,
+      xMm: r.x_mm,
+      yMm: r.y_mm,
+      widthMm: r.width_mm,
+      heightMm: r.height_mm,
+      zIndex: r.z_index,
+      locked: Boolean(r.locked),
+      visible: Boolean(r.visible),
+      columns: r.columns,
+      textContent: r.text_content,
+      assetId: r.asset_id,
+      fillColor: r.fill_color,
+      strokeColor: r.stroke_color,
+      fontSizePt: r.font_size_pt,
+    }));
+  }
+
+  private mapCompositionPageRow(row: {
+    id: string;
+    project_id: string;
+    edition_profile_id: string | null;
+    page_number: number;
+    master_name: string;
+    width_mm: number;
+    height_mm: number;
+    margin_top_mm: number;
+    margin_bottom_mm: number;
+    margin_inside_mm: number;
+    margin_outside_mm: number;
+    bleed_mm: number;
+    created_at: string;
+    updated_at: string;
+  }): CompositionPage {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      editionProfileId: row.edition_profile_id,
+      pageNumber: row.page_number,
+      masterName: row.master_name,
+      widthMm: row.width_mm,
+      heightMm: row.height_mm,
+      marginTopMm: row.margin_top_mm,
+      marginBottomMm: row.margin_bottom_mm,
+      marginInsideMm: row.margin_inside_mm,
+      marginOutsideMm: row.margin_outside_mm,
+      bleedMm: row.bleed_mm,
+      frames: this.listFramesForPage(row.id),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listCompositionPages(): CompositionPage[] {
+    if (!this.hasTable('composition_pages')) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, edition_profile_id, page_number, master_name, width_mm, height_mm, margin_top_mm, margin_bottom_mm, margin_inside_mm, margin_outside_mm, bleed_mm, created_at, updated_at
+         FROM composition_pages
+         ORDER BY page_number ASC, created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      project_id: string;
+      edition_profile_id: string | null;
+      page_number: number;
+      master_name: string;
+      width_mm: number;
+      height_mm: number;
+      margin_top_mm: number;
+      margin_bottom_mm: number;
+      margin_inside_mm: number;
+      margin_outside_mm: number;
+      bleed_mm: number;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => this.mapCompositionPageRow(r));
+  }
+
+  getCompositionPage(pageId: string): CompositionPage | null {
+    if (!this.hasTable('composition_pages')) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, project_id, edition_profile_id, page_number, master_name, width_mm, height_mm, margin_top_mm, margin_bottom_mm, margin_inside_mm, margin_outside_mm, bleed_mm, created_at, updated_at
+         FROM composition_pages
+         WHERE id = ?`,
+      )
+      .get(pageId) as
+      | {
+          id: string;
+          project_id: string;
+          edition_profile_id: string | null;
+          page_number: number;
+          master_name: string;
+          width_mm: number;
+          height_mm: number;
+          margin_top_mm: number;
+          margin_bottom_mm: number;
+          margin_inside_mm: number;
+          margin_outside_mm: number;
+          bleed_mm: number;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    return row ? this.mapCompositionPageRow(row) : null;
+  }
+
+  createCompositionPage(input: {
+    id: string;
+    projectId: string;
+    editionProfileId: string | null;
+    pageNumber: number;
+    masterName: string;
+    widthMm: number;
+    heightMm: number;
+    marginTopMm: number;
+    marginBottomMm: number;
+    marginInsideMm: number;
+    marginOutsideMm: number;
+    bleedMm: number;
+    nowIso: string;
+  }): CompositionPage {
+    this.assertWritable();
+    this.db
+      .prepare(
+        `INSERT INTO composition_pages (id, project_id, edition_profile_id, page_number, master_name, width_mm, height_mm, margin_top_mm, margin_bottom_mm, margin_inside_mm, margin_outside_mm, bleed_mm, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.editionProfileId,
+        input.pageNumber,
+        input.masterName,
+        input.widthMm,
+        input.heightMm,
+        input.marginTopMm,
+        input.marginBottomMm,
+        input.marginInsideMm,
+        input.marginOutsideMm,
+        input.bleedMm,
+        input.nowIso,
+        input.nowIso,
+      );
+    return this.getCompositionPage(input.id)!;
+  }
+
+  updateCompositionPage(input: {
+    pageId: string;
+    masterName?: string;
+    pageNumber?: number;
+    widthMm?: number;
+    heightMm?: number;
+    marginTopMm?: number;
+    marginBottomMm?: number;
+    marginInsideMm?: number;
+    marginOutsideMm?: number;
+    bleedMm?: number;
+    nowIso: string;
+  }): CompositionPage {
+    this.assertWritable();
+    const existing = this.getCompositionPage(input.pageId);
+    if (!existing) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Composition page "${input.pageId}" not found.`);
+    }
+    this.db
+      .prepare(
+        `UPDATE composition_pages
+         SET master_name = ?, page_number = ?, width_mm = ?, height_mm = ?, margin_top_mm = ?, margin_bottom_mm = ?, margin_inside_mm = ?, margin_outside_mm = ?, bleed_mm = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.masterName ?? existing.masterName,
+        input.pageNumber ?? existing.pageNumber,
+        input.widthMm ?? existing.widthMm,
+        input.heightMm ?? existing.heightMm,
+        input.marginTopMm ?? existing.marginTopMm,
+        input.marginBottomMm ?? existing.marginBottomMm,
+        input.marginInsideMm ?? existing.marginInsideMm,
+        input.marginOutsideMm ?? existing.marginOutsideMm,
+        input.bleedMm ?? existing.bleedMm,
+        input.nowIso,
+        input.pageId,
+      );
+    return this.getCompositionPage(input.pageId)!;
+  }
+
+  deleteCompositionPage(pageId: string): boolean {
+    this.assertWritable();
+    if (!this.hasTable('composition_pages')) return false;
+    const res = this.db.prepare('DELETE FROM composition_pages WHERE id = ?').run(pageId);
+    return Number(res.changes) > 0;
+  }
+
+  replaceCompositionPageFrames(input: {
+    pageId: string;
+    frames: Array<{
+      id: string;
+      frameType: CompositionFrameType;
+      xMm: number;
+      yMm: number;
+      widthMm: number;
+      heightMm: number;
+      zIndex: number;
+      locked: boolean;
+      visible: boolean;
+      columns: number;
+      textContent: string | null;
+      assetId: string | null;
+      fillColor: string | null;
+      strokeColor: string | null;
+      fontSizePt: number;
+    }>;
+    nowIso: string;
+  }): CompositionPage {
+    this.assertWritable();
+    const existing = this.getCompositionPage(input.pageId);
+    if (!existing) {
+      throw new StudioError('DOCUMENT_NOT_FOUND', `Composition page "${input.pageId}" not found.`);
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM composition_frames WHERE page_id = ?').run(input.pageId);
+      const insertFrame = this.db.prepare(
+        `INSERT INTO composition_frames (id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const frame of input.frames) {
+        insertFrame.run(
+          frame.id,
+          input.pageId,
+          frame.frameType,
+          frame.xMm,
+          frame.yMm,
+          frame.widthMm,
+          frame.heightMm,
+          frame.zIndex,
+          frame.locked ? 1 : 0,
+          frame.visible ? 1 : 0,
+          frame.columns,
+          frame.textContent,
+          frame.assetId,
+          frame.fillColor,
+          frame.strokeColor,
+          frame.fontSizePt,
+        );
+      }
+      this.db
+        .prepare('UPDATE composition_pages SET updated_at = ? WHERE id = ?')
+        .run(input.nowIso, input.pageId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getCompositionPage(input.pageId)!;
+  }
+
   checkIntegrity(): { ok: boolean; details: string[] } {
     const rows = this.db.prepare('PRAGMA integrity_check').all() as Array<{
       integrity_check: string;
@@ -587,6 +2629,21 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         .run(newProjectId, nowIso);
       this.db.prepare('UPDATE assets SET project_id = ?').run(newProjectId);
       this.db.prepare('UPDATE edition_profiles SET project_id = ?').run(newProjectId);
+      if (this.hasTable('research_sources')) {
+        this.db.prepare('UPDATE research_sources SET project_id = ?').run(newProjectId);
+      }
+      if (this.hasTable('review_threads')) {
+        this.db.prepare('UPDATE review_threads SET project_id = ?').run(newProjectId);
+      }
+      if (this.hasTable('review_suggestions')) {
+        this.db.prepare('UPDATE review_suggestions SET project_id = ?').run(newProjectId);
+      }
+      if (this.hasTable('editorial_gates')) {
+        this.db.prepare('UPDATE editorial_gates SET project_id = ?').run(newProjectId);
+      }
+      if (this.hasTable('composition_pages')) {
+        this.db.prepare('UPDATE composition_pages SET project_id = ?').run(newProjectId);
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -657,6 +2714,20 @@ export class SqliteProjectDatabaseFactory implements ProjectDatabaseFactory {
             'INSERT INTO document_search (document_id, node_id, title, body) VALUES (?, ?, ?, ?)',
           ).run(docId, docId, manifest.title, '');
         }
+
+        // Seed default Trade Paperback edition profile for immediate preview & publishing (M6-M7)
+        db.prepare(
+          `INSERT INTO edition_profiles (id, project_id, name, target, profile_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          generateUuidV7(),
+          manifest.projectId,
+          'Trade Paperback (6 × 9 in)',
+          'both',
+          JSON.stringify(DEFAULT_EDITION_CONFIG),
+          manifest.createdAt,
+          manifest.updatedAt,
+        );
 
         db.exec('COMMIT');
       } catch (err) {
