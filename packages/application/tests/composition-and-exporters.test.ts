@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { APP_VERSION, PROJECT_DB_SCHEMA_VERSION, type ManuscriptDocument } from '@ucs/contracts';
 import {
   computeSmartSnapGuides,
+  computeWritingStreak,
   snapMmToGrid,
   type DirectoryPickerPort,
   type PdfRendererPort,
@@ -320,6 +321,89 @@ describe('Wave B: HTML/Markdown/DOCX Exporters, Edition Delete & M6 Composition 
         snapRes.guides.some((g) => g.orientation === 'vertical' && g.positionMm === 76.2),
       ).toBe(true);
 
+      // Full-bleed master page frames extending into bleed must NOT trigger OUTSIDE_MARGINS warnings
+      const bleedPage = await invoke<{ id: string }>('composition.createPage', {
+        projectId,
+        masterName: 'full-bleed',
+      });
+      const bleedPreflight = await invoke<{
+        ok: boolean;
+        issues: Array<{ pageId: string; code: string }>;
+      }>('composition.preflight', { projectId });
+      expect(
+        bleedPreflight.issues.some(
+          (i) => i.pageId === bleedPage.id && i.code === 'OUTSIDE_MARGINS',
+        ),
+      ).toBe(false);
+
+      // Clean up bleed page before PDF test if needed, or verify composed HTML includes hyphens: auto on justified frames
+      const justifiedHtml = renderCompositionPagesToHtml({
+        pages: [
+          {
+            id: 'p1',
+            projectId,
+            editionProfileId: null,
+            pageNumber: 1,
+            masterName: 'two-column',
+            widthMm: 152.4,
+            heightMm: 228.6,
+            marginTopMm: 20,
+            marginBottomMm: 20,
+            marginInsideMm: 22,
+            marginOutsideMm: 18,
+            bleedMm: 3,
+            frames: [
+              {
+                id: 'f1',
+                pageId: 'p1',
+                frameType: 'text',
+                xMm: 22,
+                yMm: 20,
+                widthMm: 112.4,
+                heightMm: 100,
+                zIndex: 0,
+                locked: false,
+                visible: true,
+                columns: 2,
+                textContent: 'Hyphenation prevents wide rivers in narrow justified columns.',
+                assetId: null,
+                fillColor: null,
+                strokeColor: null,
+                fontSizePt: 10.5,
+                fontFamily: 'serif',
+                textAlign: 'justify',
+                opacity: 1,
+                rotationDeg: 0,
+                imageFit: 'cover',
+              },
+            ],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        manifest: {
+          format: 'universal-creative-project',
+          formatVersion: '1.0.0',
+          minimumReaderVersion: '0.1.0',
+          createdByVersion: '0.1.0',
+          lastSavedByVersion: '0.1.0',
+          schemaVersion: 1,
+          projectId,
+          title: 'Hyphen Test',
+          language: 'en',
+          projectType: 'book',
+          archived: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          application: { name: 'UCS', version: '0.1.0' },
+          database: { path: 'database/project.sqlite', schemaVersion: 3 },
+          assetStore: { path: 'assets/sha256', algorithm: 'sha256' },
+          features: [],
+        },
+        assetDataUrls: new Map(),
+      });
+      expect(justifiedHtml).toContain('hyphens:auto;');
+
       // Export composed pages to PDF via composition.exportPdf
       const compPdfJob = await invoke<{
         targetFormat: string;
@@ -594,6 +678,12 @@ describe('Wave B: HTML/Markdown/DOCX Exporters, Edition Delete & M6 Composition 
       );
       const demoRecent = recents.find((r) => r.projectId === projectId);
       expect(demoRecent?.coverDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+      const decodedSvg = Buffer.from(
+        demoRecent!.coverDataUrl!.replace(/^data:image\/svg\+xml;base64,/, ''),
+        'base64',
+      ).toString('utf8');
+      expect(decodedSvg).toContain('font-size="28"');
+      expect(decodedSvg).toContain("THE CARTOGRAPHER'S");
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();
@@ -638,6 +728,148 @@ describe('Wave B: HTML/Markdown/DOCX Exporters, Edition Delete & M6 Composition 
       expect(entry?.author).toBe('A. Author');
       expect(entry?.subtitle).toBe('Testing Edition Profile Cover Fallback');
       expect(entry?.coverDataUrl).toMatch(/^data:image\/png;base64,/);
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('reorders documents, excludes Material Notes from book compilation, and persists writing rituals & streaks (P1)', async () => {
+    const { workspaceDir, service, workspaceRepo, invoke } = createHarness();
+    try {
+      const created = await invoke<{
+        manifest: { projectId: string };
+        documents: Array<{ id: string }>;
+      }>('project.create', {
+        title: 'Binder & Rituals Book',
+        projectType: 'book',
+        parentDirectory: workspaceDir,
+      });
+      const projectId = created.manifest.projectId;
+      const ch1Id = created.documents[0]!.id;
+
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: ch1Id,
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Chapter one prose.' }] }],
+        },
+      });
+
+      const ch2 = await invoke<{ id: string }>('document.create', {
+        projectId,
+        title: 'Chapter Two',
+        documentType: 'chapter',
+        language: 'en',
+      });
+      const noteDoc = await invoke<{ id: string }>('document.create', {
+        projectId,
+        title: 'Secret Material Note',
+        documentType: 'notes',
+        language: 'en',
+      });
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: noteDoc.id,
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'EXCLUDE_THIS_NOTE_TEXT' }] },
+          ],
+        },
+      });
+
+      const reordered = await invoke<Array<{ id: string }>>('document.reorder', {
+        projectId,
+        orderedDocumentIds: [ch2.id, ch1Id, noteDoc.id],
+      });
+      expect(reordered.map((d) => d.id)).toEqual([ch2.id, ch1Id, noteDoc.id]);
+
+      const profiles = await invoke<Array<{ id: string }>>('edition.list', { projectId });
+      const mdJob = await invoke<{ outputPath: string }>('publish.exportMarkdown', {
+        projectId,
+        documentId: ch1Id,
+        editionProfileId: profiles[0]!.id,
+        compileAllDocuments: true,
+      });
+      const exportedMd = fs.readFileSync(mdJob.outputPath, 'utf8');
+      expect(exportedMd).toContain('Chapter one prose.');
+      expect(exportedMd).not.toContain('EXCLUDE_THIS_NOTE_TEXT');
+
+      const rituals1 = await invoke<{
+        dailyGoalWords: number;
+        history: Array<{ date: string; wordsWritten: number }>;
+      }>('workspace.updateWritingRituals', {
+        dailyGoalWords: 600,
+        addWordsDelta: 250,
+        sprintDurationMinutes: 15,
+      });
+      expect(rituals1.dailyGoalWords).toBe(600);
+      const streak = computeWritingStreak(rituals1.history, 600);
+      expect(streak.todayWords).toBe(250);
+      expect(streak.streakDays).toBe(1);
+
+      // Verify publish.preview strips unaccepted Suggesting Mode marks & demo cover SVG fits cleanly
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: ch1Id,
+        document: {
+          schemaVersion: 1,
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'Committed prose. ' },
+                {
+                  type: 'text',
+                  text: 'UNACCEPTED_INSERTION',
+                  marks: [
+                    { type: 'suggestionInsert', suggestionId: 'sug-1', authorName: 'Author' },
+                  ],
+                },
+                {
+                  type: 'text',
+                  text: 'ORIGINAL_KEPT',
+                  marks: [
+                    { type: 'suggestionDelete', suggestionId: 'sug-2', authorName: 'Author' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const preview = await invoke<{
+        html: string;
+        compiledDocument?: unknown;
+      }>('publish.preview', {
+        projectId,
+        documentId: ch1Id,
+        editionProfileId: profiles[0]!.id,
+        compileAllDocuments: false,
+      });
+      expect(preview.html).toContain('ORIGINAL_KEPT');
+      expect(preview.html).not.toContain('UNACCEPTED_INSERTION');
+      expect(JSON.stringify(preview.compiledDocument)).toContain('ORIGINAL_KEPT');
+      expect(JSON.stringify(preview.compiledDocument)).not.toContain('UNACCEPTED_INSERTION');
+
+      const demo = await invoke<{ manifest: { projectId: string; coverAssetId?: string | null } }>(
+        'project.createDemo',
+        {},
+      );
+      const coverUrl = await invoke<{ dataUrl: string }>('asset.readDataUrl', {
+        projectId: demo.manifest.projectId,
+        assetId: demo.manifest.coverAssetId!,
+      });
+      const svgText = Buffer.from(
+        coverUrl.dataUrl.replace(/^data:image\/svg\+xml;base64,/, ''),
+        'base64',
+      ).toString('utf8');
+      expect(svgText).toContain('font-size="28"');
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();

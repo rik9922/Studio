@@ -5,10 +5,14 @@ import vm from 'node:vm';
 import * as Y from 'yjs';
 import {
   APP_VERSION,
+  AiConnectorConfigSchema,
   EditionProfileConfigSchema,
   IPC_SCHEMA_VERSION,
   ManuscriptDocumentSchema,
   StudioError,
+  type AiConnectorConfig,
+  type AiProviderId,
+  type AiStatusResult,
   type ArchiveExportResult,
   type AssetAuditIssue,
   type AssetAuditReport,
@@ -16,6 +20,7 @@ import {
   type BackupResult,
   type BibliographyResult,
   type CitationPreflightReport,
+  type CodexEntry,
   type CommandPayloadMap,
   type CompositionMasterPage,
   type CompositionPage,
@@ -45,6 +50,7 @@ import {
   type ProjectManifest,
   type RecentProjectEntry,
   type ResearchAnnotation,
+  type ResearchImportTextResult,
   type ResearchSource,
   type ReviewSuggestion,
   type ReviewThread,
@@ -59,6 +65,7 @@ import {
   type WorkspaceLayout,
   type WorkspacePreferences,
   type WorkspaceStateResult,
+  type WritingRitualsState,
 } from '@ucs/contracts';
 import {
   BUILTIN_COMPOSITION_MASTERS,
@@ -77,8 +84,12 @@ import {
   extractPlainText,
   generateBibliography,
   generateUuidV7,
+  parseResearchImportText,
+  resolveInlineSuggestionMarksInDoc,
   sanitizeLinkHref,
+  stripUnacceptedSuggestions,
   validateExtensionManifest,
+  type AiProviderPort,
   type DirectoryPickerPort,
   type EnvironmentProbePort,
   type LoggerPort,
@@ -86,6 +97,8 @@ import {
   type ProjectDatabaseFactory,
   type ProjectDatabaseHandle,
   type ProjectPackageStore,
+  type SecretVaultPort,
+  type SvgRasterizerPort,
   type WorkspaceRepository,
 } from '@ucs/domain';
 import {
@@ -95,6 +108,7 @@ import {
   compileDocumentsIntoBook,
   exportPortableProjectArchive,
   inspectFileMetadata,
+  inspectPdfStructure,
   parseDocxToManuscript,
   parseMarkdownToManuscript,
   renderCompositionPagesToHtml,
@@ -130,6 +144,9 @@ export interface StudioApplicationDeps {
   directoryPicker: DirectoryPickerPort;
   environmentProbe: EnvironmentProbePort;
   pdfRenderer?: PdfRendererPort;
+  svgRasterizer?: SvgRasterizerPort;
+  secretVault?: SecretVaultPort;
+  aiProvider?: AiProviderPort;
   emitEvent?: DomainEventEmitter;
 }
 
@@ -141,9 +158,13 @@ export class StudioApplicationService {
   private readonly directoryPicker: DirectoryPickerPort;
   private readonly environmentProbe: EnvironmentProbePort;
   private readonly pdfRenderer?: PdfRendererPort;
+  private readonly svgRasterizer?: SvgRasterizerPort;
+  private readonly secretVault?: SecretVaultPort;
+  private readonly aiProvider?: AiProviderPort;
   private readonly emitEventFn?: DomainEventEmitter;
   private readonly activeProjects = new Map<string, ActiveProjectSession>();
   private readonly inFlightCreates = new Map<string, Promise<OpenedProject>>();
+  private readonly activeAiAbortControllers = new Map<string, AbortController>();
 
   constructor(deps: StudioApplicationDeps) {
     this.workspaceRepo = deps.workspaceRepo;
@@ -153,6 +174,9 @@ export class StudioApplicationService {
     this.directoryPicker = deps.directoryPicker;
     this.environmentProbe = deps.environmentProbe;
     this.pdfRenderer = deps.pdfRenderer;
+    this.svgRasterizer = deps.svgRasterizer;
+    this.secretVault = deps.secretVault;
+    this.aiProvider = deps.aiProvider;
     this.emitEventFn = deps.emitEvent;
   }
 
@@ -278,6 +302,40 @@ export class StudioApplicationService {
     const next = this.workspaceRepo.resetLayout();
     this.emit('WorkspaceLayoutSaved', 'workspace', 1, correlationId, { reset: true });
     return next;
+  }
+
+  getWritingRituals(): WritingRitualsState {
+    return this.workspaceRepo.getWritingRituals();
+  }
+
+  updateWritingRituals(
+    input: CommandPayloadMap['workspace.updateWritingRituals'],
+  ): WritingRitualsState {
+    const current = this.workspaceRepo.getWritingRituals();
+    const today = new Date().toISOString().slice(0, 10);
+    let history = [...current.history];
+    if (typeof input.addWordsDelta === 'number' && input.addWordsDelta > 0) {
+      const idx = history.findIndex((h) => h.date === today);
+      if (idx >= 0) {
+        history[idx] = {
+          date: today,
+          wordsWritten: history[idx]!.wordsWritten + input.addWordsDelta,
+        };
+      } else {
+        history.push({ date: today, wordsWritten: input.addWordsDelta });
+      }
+      history = history.slice(-90);
+    }
+    return this.workspaceRepo.saveWritingRituals({
+      dailyGoalWords: input.dailyGoalWords ?? current.dailyGoalWords,
+      sprintDurationMinutes: input.sprintDurationMinutes ?? current.sprintDurationMinutes,
+      sprintEndsAt: input.sprintEndsAt !== undefined ? input.sprintEndsAt : current.sprintEndsAt,
+      sprintRemainingSeconds:
+        input.sprintRemainingSeconds !== undefined
+          ? input.sprintRemainingSeconds
+          : current.sprintRemainingSeconds,
+      history,
+    });
   }
 
   listRecents(): RecentProjectEntry[] {
@@ -450,10 +508,10 @@ export class StudioApplicationService {
   <polygon points="300,335 322,473 460,495 322,517 300,655 278,517 140,495 278,473" fill="url(#gold)" fill-opacity="0.22" stroke="url(#gold)" stroke-width="1.5"/>
   <line x1="120" y1="495" x2="480" y2="495" stroke="url(#gold)" stroke-width="0.9" stroke-opacity="0.45"/>
   <line x1="300" y1="315" x2="300" y2="675" stroke="url(#gold)" stroke-width="0.9" stroke-opacity="0.45"/>
-  <text x="300" y="135" text-anchor="middle" fill="#e2c275" font-family="Georgia, serif" font-size="16" letter-spacing="6">AN ILLUSTRATED EDITION</text>
-  <text x="300" y="210" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="44" font-weight="bold">THE CARTOGRAPHER'S</text>
-  <text x="300" y="264" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="48" font-weight="bold" letter-spacing="4">ATLAS</text>
-  <text x="300" y="308" text-anchor="middle" fill="#cbd5e1" font-family="Georgia, serif" font-style="italic" font-size="20">Notes on Typography, Paper &amp; Distant Shores</text>
+  <text x="300" y="135" text-anchor="middle" fill="#e2c275" font-family="Georgia, serif" font-size="16" letter-spacing="5">AN ILLUSTRATED EDITION</text>
+  <text x="300" y="206" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="28" font-weight="bold" letter-spacing="1">THE CARTOGRAPHER'S</text>
+  <text x="300" y="262" text-anchor="middle" fill="#f8fafc" font-family="Georgia, serif" font-size="48" font-weight="bold" letter-spacing="4">ATLAS</text>
+  <text x="300" y="308" text-anchor="middle" fill="#cbd5e1" font-family="Georgia, serif" font-style="italic" font-size="18">Notes on Typography, Paper &amp; Distant Shores</text>
   <text x="300" y="790" text-anchor="middle" fill="#f6d365" font-family="Georgia, serif" font-size="22" letter-spacing="3">ELENA VANCE</text>
   <text x="300" y="828" text-anchor="middle" fill="#94a3b8" font-family="Georgia, serif" font-size="13" letter-spacing="2">MERIDIAN PRESS · ARCHIVAL SERIES</text>
 </svg>`;
@@ -1345,6 +1403,10 @@ export class StudioApplicationService {
     const doc = session.db.updateDocument({
       documentId: input.documentId,
       title: input.title,
+      documentType: input.documentType,
+      status: input.status,
+      synopsis: input.synopsis,
+      sortOrder: input.sortOrder,
       language: input.language,
       wordGoal: input.wordGoal,
       nowIso,
@@ -1357,6 +1419,22 @@ export class StudioApplicationService {
     });
 
     return doc;
+  }
+
+  async reorderDocuments(
+    input: CommandPayloadMap['document.reorder'],
+    correlationId: string,
+  ): Promise<DocumentSummary[]> {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const nowIso = new Date().toISOString();
+    const docs = session.db.reorderDocuments(input.orderedDocumentIds, nowIso);
+    await this.touchProjectAfterDocumentChange(session, nowIso);
+    this.emit('DocumentUpdated', input.projectId, session.revision, correlationId, {
+      projectId: session.projectId,
+      reordered: true,
+    });
+    return docs;
   }
 
   async deleteDocument(
@@ -1488,6 +1566,8 @@ export class StudioApplicationService {
 
     const nowIso = new Date().toISOString();
     const plainText = extractPlainText(input.document);
+    const stats = computeManuscriptStats(input.document);
+    const excerpt = plainText.replace(/\s+/g, ' ').trim().slice(0, 140);
     const assetIds = extractAssetReferences(input.document);
 
     session.db.saveDocumentContent({
@@ -1495,6 +1575,8 @@ export class StudioApplicationService {
       title: docMeta.title,
       document: input.document,
       plainText,
+      wordCount: stats.wordCount,
+      excerpt,
       assetIds,
       nowIso,
     });
@@ -2276,21 +2358,37 @@ export class StudioApplicationService {
     compileAllDocuments?: boolean,
   ): DocumentContentResult {
     if (!compileAllDocuments) {
-      return this.getDocumentContent({
+      const single = this.getDocumentContent({
         projectId: session.projectId,
         documentId,
       });
+      const cleaned = stripUnacceptedSuggestions(single.document);
+      return {
+        ...single,
+        document: cleaned,
+        stats: computeManuscriptStats(cleaned),
+        outline: extractOutline(cleaned),
+      };
     }
-    const docs = session.db.listDocuments();
+    // Exclude Material Notes (`notes`) from compiled manuscript exports & word totals
+    const compilableDocs = session.db.listDocuments().filter((d) => d.documentType !== 'notes');
+    const docs = compilableDocs.length > 0 ? compilableDocs : session.db.listDocuments();
     if (docs.length === 0) {
-      return this.getDocumentContent({
+      const fallback = this.getDocumentContent({
         projectId: session.projectId,
         documentId,
       });
+      const cleaned = stripUnacceptedSuggestions(fallback.document);
+      return {
+        ...fallback,
+        document: cleaned,
+        stats: computeManuscriptStats(cleaned),
+        outline: extractOutline(cleaned),
+      };
     }
     const entries = docs.map((d) => {
       const c = this.getDocumentContent({ projectId: session.projectId, documentId: d.id });
-      return { title: c.title, doc: c.document };
+      return { title: c.title, doc: stripUnacceptedSuggestions(c.document) };
     });
     const compiled = compileDocumentsIntoBook(entries);
     const primary = this.getDocumentContent({ projectId: session.projectId, documentId });
@@ -2426,6 +2524,8 @@ export class StudioApplicationService {
       documentId: input.documentId,
       editionProfileId: input.editionProfileId,
       html,
+      compiledDocument: content.document,
+      compiledOutline: content.outline,
       estimatedPages: estimatePageCount(content.stats.wordCount, profile.config),
       wordCount: content.stats.wordCount,
       generatedAt: new Date().toISOString(),
@@ -2510,12 +2610,18 @@ export class StudioApplicationService {
       outputPath,
       pageWidthInches: trim.widthInches,
       pageHeightInches: trim.heightInches,
+      marginTopMm: profile.config.marginTopMm,
+      marginBottomMm: profile.config.marginBottomMm,
+      marginInsideMm: profile.config.marginInsideMm,
+      marginOutsideMm: profile.config.marginOutsideMm,
     });
 
     const pdfBytes = fs.readFileSync(outputPath);
-    const headerOk = pdfBytes.subarray(0, 5).toString('ascii') === '%PDF-';
+    const pdfInfo = inspectPdfStructure(pdfBytes);
+    const headerOk = pdfInfo.headerOk;
+    const pagesOk = pdfInfo.pageCount === null || pdfInfo.pageCount >= 1;
     const report: ExportValidationReport = {
-      valid: headerOk && pdfBytes.length > 0,
+      valid: headerOk && pdfInfo.eofOk && pdfBytes.length > 0 && pagesOk,
       validator: renderRes.validator,
       byteSize: pdfBytes.length,
       checks: [
@@ -2525,10 +2631,24 @@ export class StudioApplicationService {
           detail: headerOk ? 'Valid PDF binary header' : 'Output file is missing %PDF- header',
         },
         {
+          name: 'PDF trailer & EOF marker',
+          passed: pdfInfo.eofOk,
+          detail: pdfInfo.eofOk ? 'Valid %%EOF trailer present' : 'Missing %%EOF trailer marker',
+        },
+        {
           name: 'Non-empty output size',
           passed: pdfBytes.length > 0,
           detail: `${pdfBytes.length} bytes written to ${path.basename(outputPath)}`,
         },
+        ...(pdfInfo.pageCount !== null
+          ? [
+              {
+                name: 'Rendered PDF page count',
+                passed: pdfInfo.pageCount >= 1,
+                detail: `${pdfInfo.pageCount} page(s) verified in PDF page tree`,
+              },
+            ]
+          : []),
       ],
       warnings: preflight.issues.filter((i) => i.severity === 'warning').map((i) => i.message),
     };
@@ -2703,7 +2823,7 @@ export class StudioApplicationService {
     return assets;
   }
 
-  private exportDocumentWithBuilder(params: {
+  private async exportDocumentWithBuilder(params: {
     input: CommandPayloadMap['publish.exportEpub'];
     targetFormat: 'html' | 'markdown' | 'docx';
     extension: string;
@@ -2715,8 +2835,10 @@ export class StudioApplicationService {
       profile: EditionProfile;
       preflight: PreflightReport;
       nowIso: string;
-    }) => { payload: Buffer; report: ExportValidationReport };
-  }): ExportJobRecord {
+    }) =>
+      | { payload: Buffer; report: ExportValidationReport }
+      | Promise<{ payload: Buffer; report: ExportValidationReport }>;
+  }): Promise<ExportJobRecord> {
     const { input, targetFormat, extension, label, correlationId, build } = params;
     const session = this.getActiveSession(input.projectId);
     this.assertOutputAllowedForSession(session, input.outputPath, `${label} export`);
@@ -2760,7 +2882,7 @@ export class StudioApplicationService {
           nowIso,
         );
 
-    const { payload, report } = build({ session, content, profile, preflight, nowIso });
+    const { payload, report } = await build({ session, content, profile, preflight, nowIso });
     report.warnings.push(
       ...preflight.issues.filter((i) => i.severity === 'warning').map((i) => i.message),
     );
@@ -2871,8 +2993,28 @@ export class StudioApplicationService {
       extension: 'docx',
       label: 'DOCX',
       correlationId,
-      build: ({ session, content, profile }) => {
+      build: async ({ session, content, profile }) => {
         const assets = this.collectEpubAssets(session, content.document);
+        if (this.svgRasterizer) {
+          for (const asset of assets) {
+            if (asset.mimeType === 'image/svg+xml') {
+              try {
+                const raster = await this.svgRasterizer.rasterizeSvgToPng(
+                  asset.data,
+                  asset.width,
+                  asset.height,
+                );
+                if (raster) {
+                  asset.pngFallbackData = raster.data;
+                  asset.pngFallbackWidth = raster.width;
+                  asset.pngFallbackHeight = raster.height;
+                }
+              } catch {
+                // Keep original SVG if rasterization fails
+              }
+            }
+          }
+        }
         const docxBuffer = buildDocxArchive({
           doc: content.document,
           documentTitle: content.title,
@@ -3162,6 +3304,114 @@ export class StudioApplicationService {
     return buildCitationPreflight(sources, annotations, validAssetIds);
   }
 
+  importResearchText(
+    input: CommandPayloadMap['research.importText'],
+    correlationId: string,
+  ): ResearchImportTextResult {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const drafts = parseResearchImportText(input.format, input.rawText);
+    const existing = session.db.listResearchSources();
+    const seenIds = new Set(
+      existing.map((s) => s.identifier?.trim().toLowerCase()).filter(Boolean) as string[],
+    );
+    const seenUrls = new Set(
+      existing.map((s) => s.url?.trim().toLowerCase()).filter(Boolean) as string[],
+    );
+    const seenTitles = new Set(existing.map((s) => s.title.trim().toLowerCase()));
+
+    const createdSources: ResearchSource[] = [];
+    let skippedDuplicates = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const draft of drafts) {
+      const normId = draft.identifier?.trim().toLowerCase();
+      const normUrl = draft.url?.trim().toLowerCase();
+      const normTitle = draft.title.trim().toLowerCase();
+      if (
+        (normId && seenIds.has(normId)) ||
+        (normUrl && seenUrls.has(normUrl)) ||
+        seenTitles.has(normTitle)
+      ) {
+        skippedDuplicates += 1;
+        continue;
+      }
+
+      const created = session.db.createResearchSource({
+        id: generateUuidV7(),
+        projectId: session.projectId,
+        sourceType: draft.sourceType,
+        title: draft.title.slice(0, 300),
+        authors: draft.authors.slice(0, 24),
+        publisher: draft.publisher?.slice(0, 240) ?? null,
+        publicationDate: draft.publicationDate?.slice(0, 64) ?? null,
+        url: draft.url && sanitizeLinkHref(draft.url) ? draft.url : null,
+        assetId: null,
+        identifier: draft.identifier?.slice(0, 200) ?? null,
+        language: session.manifest.language || 'en',
+        licenseNote: null,
+        provenance: draft.provenance,
+        nowIso,
+      });
+      createdSources.push(created);
+      if (normId) seenIds.add(normId);
+      if (normUrl) seenUrls.add(normUrl);
+      seenTitles.add(normTitle);
+      this.emit('ResearchUpdated', created.id, session.revision, correlationId, {
+        projectId: session.projectId,
+        action: 'source.imported',
+      });
+    }
+
+    return {
+      importedCount: createdSources.length,
+      skippedDuplicates,
+      sources: createdSources,
+    };
+  }
+
+  listCodexEntries(input: CommandPayloadMap['codex.list']): CodexEntry[] {
+    const session = this.getActiveSession(input.projectId);
+    return session.db.listCodexEntries(input.kind);
+  }
+
+  upsertCodexEntry(input: CommandPayloadMap['codex.upsert'], correlationId: string): CodexEntry {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const id = input.id?.trim() || generateUuidV7();
+    const entry = session.db.upsertCodexEntry({
+      id,
+      projectId: session.projectId,
+      kind: input.kind,
+      name: input.name,
+      aliases: input.aliases,
+      summary: input.summary,
+      notes: input.notes,
+      nowIso: new Date().toISOString(),
+    });
+    this.emit('DocumentUpdated', entry.id, session.revision, correlationId, {
+      projectId: session.projectId,
+      action: 'codex.upserted',
+    });
+    return entry;
+  }
+
+  deleteCodexEntry(
+    input: CommandPayloadMap['codex.delete'],
+    correlationId: string,
+  ): { deleted: boolean } {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const deleted = session.db.deleteCodexEntry(input.entryId);
+    if (deleted) {
+      this.emit('DocumentUpdated', input.entryId, session.revision, correlationId, {
+        projectId: session.projectId,
+        action: 'codex.deleted',
+      });
+    }
+    return { deleted };
+  }
+
   listReviewThreads(input: CommandPayloadMap['review.listThreads']): ReviewThread[] {
     const session = this.getActiveSession(input.projectId);
     const threads = session.db.listReviewThreads(input.documentId);
@@ -3298,27 +3548,37 @@ export class StudioApplicationService {
     }
 
     const nowIso = new Date().toISOString();
+    const currentDoc = this.getDocumentContent({
+      projectId: session.projectId,
+      documentId: existing.documentId,
+    });
+    const inlineResolution = resolveInlineSuggestionMarksInDoc(
+      currentDoc.document,
+      existing.id,
+      input.action,
+    );
+
     if (input.action === 'accept') {
-      const currentDoc = this.getDocumentContent({
-        projectId: session.projectId,
-        documentId: existing.documentId,
-      });
-      const { updatedDoc, applied } = applySuggestionToDocument(
-        currentDoc.document,
-        existing.originalText,
-        existing.proposedText,
-      );
-      if (!applied) {
-        throw new StudioError(
-          'REVISION_CONFLICT',
-          'The suggested original text no longer appears in the current manuscript. Reject or update the suggestion.',
+      let nextDocToSave = inlineResolution.updatedDoc;
+      if (!inlineResolution.matched) {
+        const { updatedDoc, applied } = applySuggestionToDocument(
+          currentDoc.document,
+          existing.originalText,
+          existing.proposedText,
         );
+        if (!applied) {
+          throw new StudioError(
+            'REVISION_CONFLICT',
+            'The suggested original text no longer appears in the current manuscript. Reject or update the suggestion.',
+          );
+        }
+        nextDocToSave = updatedDoc;
       }
       const updatedDocument = await this.saveDocumentContent(
         {
           projectId: session.projectId,
           documentId: existing.documentId,
-          document: updatedDoc,
+          document: nextDocToSave,
           createRevision: true,
           revisionSource: 'suggestion',
         },
@@ -3337,6 +3597,19 @@ export class StudioApplicationService {
       return { suggestion, updatedDocument };
     }
 
+    let updatedDocument: DocumentContentResult | undefined;
+    if (inlineResolution.matched) {
+      updatedDocument = await this.saveDocumentContent(
+        {
+          projectId: session.projectId,
+          documentId: existing.documentId,
+          document: inlineResolution.updatedDoc,
+          createRevision: false,
+        },
+        correlationId,
+      );
+    }
+
     const status = input.action === 'reject' ? 'rejected' : 'withdrawn';
     const suggestion = session.db.updateReviewSuggestionStatus({
       suggestionId: existing.id,
@@ -3348,7 +3621,7 @@ export class StudioApplicationService {
       documentId: existing.documentId,
       action: `suggestion.${status}`,
     });
-    return { suggestion };
+    return { suggestion, ...(updatedDocument ? { updatedDocument } : {}) };
   }
 
   listEditorialGates(projectId: string): EditorialGate[] {
@@ -3501,6 +3774,7 @@ export class StudioApplicationService {
       opacity: typeof frame.opacity === 'number' ? frame.opacity : 1,
       rotationDeg: typeof frame.rotationDeg === 'number' ? frame.rotationDeg : 0,
       imageFit: frame.imageFit ?? ('cover' as const),
+      linkedNextFrameId: frame.linkedNextFrameId?.trim() || null,
     }));
     const updated = session.db.replaceCompositionPageFrames({
       pageId: input.pageId,
@@ -3562,6 +3836,7 @@ export class StudioApplicationService {
         opacity: f.opacity,
         rotationDeg: f.rotationDeg,
         imageFit: f.imageFit,
+        linkedNextFrameId: f.linkedNextFrameId ?? null,
       })),
     };
     const saved = session.db.saveCustomCompositionMaster(master);
@@ -3630,6 +3905,7 @@ export class StudioApplicationService {
         opacity: f.opacity,
         rotationDeg: f.rotationDeg,
         imageFit: f.imageFit,
+        linkedNextFrameId: f.linkedNextFrameId ?? null,
       })),
       nowIso,
     });
@@ -3722,9 +3998,11 @@ export class StudioApplicationService {
     });
 
     const pdfBytes = fs.readFileSync(outputPath);
-    const headerOk = pdfBytes.subarray(0, 5).toString('ascii') === '%PDF-';
+    const pdfInfo = inspectPdfStructure(pdfBytes);
+    const headerOk = pdfInfo.headerOk;
+    const pageCountMatches = pdfInfo.pageCount === null || pdfInfo.pageCount === pages.length;
     const report: ExportValidationReport = {
-      valid: headerOk && pdfBytes.length > 0,
+      valid: headerOk && pdfInfo.eofOk && pdfBytes.length > 0 && pageCountMatches,
       validator: renderRes.validator,
       byteSize: pdfBytes.length,
       checks: [
@@ -3734,9 +4012,17 @@ export class StudioApplicationService {
           detail: headerOk ? 'Valid %PDF header verified' : 'Missing %PDF header',
         },
         {
+          name: 'PDF trailer & EOF marker',
+          passed: pdfInfo.eofOk,
+          detail: pdfInfo.eofOk ? 'Valid %%EOF trailer present' : 'Missing %%EOF trailer marker',
+        },
+        {
           name: 'Composed page spread count',
-          passed: pages.length > 0,
-          detail: `${pages.length} composed page(s) rendered`,
+          passed: pages.length > 0 && pageCountMatches,
+          detail:
+            pdfInfo.pageCount !== null
+              ? `${pdfInfo.pageCount} rendered PDF page(s) (expected ${pages.length})`
+              : `${pages.length} composed page(s) rendered`,
         },
       ],
       warnings: [],
@@ -4448,6 +4734,404 @@ export class StudioApplicationService {
       valid: true,
     });
     return { outputPath, byteSize: pngBuffer.length };
+  }
+
+  savePreview3DVideo(
+    input: CommandPayloadMap['preview3d.saveVideo'],
+    correlationId: string,
+  ): { outputPath: string; byteSize: number } {
+    const session = this.getActiveSession(input.projectId);
+    this.assertOutputAllowedForSession(session, input.outputPath, '3D WebM animation export');
+    const match = /^data:video\/webm(?:;[^,]*)?;base64,(.+)$/i.exec(input.videoDataUrl);
+    if (!match?.[1]) {
+      throw new StudioError(
+        'VALIDATION_ERROR',
+        'Animation payload must be a base64 WebM data URL.',
+      );
+    }
+    const videoBuffer = Buffer.from(match[1], 'base64');
+    if (videoBuffer.length < 16) {
+      throw new StudioError('VALIDATION_ERROR', 'Decoded WebM animation payload is empty.');
+    }
+    const nowIso = new Date().toISOString();
+    const slug = sanitizeFolderName(session.manifest.title);
+    const stamp = nowIso.replace(/[:.]/g, '-');
+    const outputPath = input.outputPath
+      ? path.resolve(input.outputPath)
+      : path.join(session.packagePath, 'exports', `${slug}-3d-turntable-${stamp}.webm`);
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    const tmp = `${outputPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, videoBuffer);
+    fs.renameSync(tmp, outputPath);
+    this.emit('ExportCompleted', session.projectId, session.revision, correlationId, {
+      projectId: session.projectId,
+      targetFormat: 'webm-3d-turntable',
+      valid: true,
+    });
+    return { outputPath, byteSize: videoBuffer.length };
+  }
+
+  // ============================================================================
+  // Stage P3: Security-Hardened Optional BYOK AI & Research Connectors (Spec §32)
+  // ============================================================================
+
+  getAiStatus(): AiStatusResult {
+    const config = this.workspaceRepo.getAiConnectorConfig();
+    const vaultAvailable = this.secretVault?.isAvailable() ?? false;
+    return {
+      config,
+      vaultAvailable,
+      configuredKeys: {
+        ollama: this.secretVault?.hasSecret('ollama') ?? false,
+        groq: this.secretVault?.hasSecret('groq') ?? false,
+        openrouter: this.secretVault?.hasSecret('openrouter') ?? false,
+        jina: this.secretVault?.hasSecret('jina') ?? false,
+      },
+    };
+  }
+
+  updateAiConfig(
+    input: CommandPayloadMap['ai.updateConfig'],
+    correlationId: string,
+  ): AiStatusResult {
+    const current = this.workspaceRepo.getAiConnectorConfig();
+    const nextConfig: AiConnectorConfig = AiConnectorConfigSchema.parse({
+      ...current,
+      ...input,
+    });
+    const parsedOllama = new URL(nextConfig.ollamaBaseUrl);
+    if (parsedOllama.protocol !== 'http:' && parsedOllama.protocol !== 'https:') {
+      throw new StudioError('VALIDATION_ERROR', 'Ollama Base URL must use http:// or https://.');
+    }
+    this.workspaceRepo.saveAiConnectorConfig(nextConfig);
+    this.logger.info('ai.config_updated', {
+      correlationId,
+      enabled: nextConfig.enabled,
+      activeProvider: nextConfig.activeProvider,
+    });
+    return this.getAiStatus();
+  }
+
+  setAiApiKey(input: CommandPayloadMap['ai.setApiKey'], correlationId: string): AiStatusResult {
+    if (!this.secretVault || !this.secretVault.isAvailable()) {
+      throw new StudioError(
+        'PERMISSION_DENIED',
+        'OS keychain / safeStorage encryption is unavailable; plaintext API key storage is forbidden.',
+      );
+    }
+    this.secretVault.setSecret(input.provider, input.apiKey);
+    this.logger.info('ai.key_configured', {
+      correlationId,
+      provider: input.provider,
+    });
+    return this.getAiStatus();
+  }
+
+  deleteAiApiKey(
+    input: CommandPayloadMap['ai.deleteApiKey'],
+    correlationId: string,
+  ): AiStatusResult {
+    this.secretVault?.deleteSecret(input.provider);
+    this.logger.info('ai.key_deleted', {
+      correlationId,
+      provider: input.provider,
+    });
+    return this.getAiStatus();
+  }
+
+  private assertAiConnectorReady(): { config: AiConnectorConfig; aiProvider: AiProviderPort } {
+    const config = this.workspaceRepo.getAiConnectorConfig();
+    if (!config.enabled) {
+      throw new StudioError(
+        'PERMISSION_DENIED',
+        'Optional AI & Research Connectors are disabled by default. Enable them explicitly in Preferences.',
+      );
+    }
+    if (!this.aiProvider) {
+      throw new StudioError(
+        'INTERNAL_ERROR',
+        'AI connector adapter is not configured in this runtime.',
+      );
+    }
+    return { config, aiProvider: this.aiProvider };
+  }
+
+  private requireProviderKeyIfCloud(provider: AiProviderId): string | null {
+    if (provider === 'ollama') {
+      return this.secretVault?.getSecret('ollama') ?? null;
+    }
+    const key = this.secretVault?.getSecret(provider) ?? null;
+    if (!key) {
+      throw new StudioError(
+        'PERMISSION_DENIED',
+        `No encrypted API key configured for "${provider}". Add your key in Preferences → AI Connectors.`,
+      );
+    }
+    return key;
+  }
+
+  private registerAiAbort(requestId?: string): {
+    signal: AbortSignal;
+    cleanup: () => void;
+  } {
+    const controller = new AbortController();
+    const id = requestId?.trim() || generateUuidV7();
+    this.activeAiAbortControllers.set(id, controller);
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        this.activeAiAbortControllers.delete(id);
+      },
+    };
+  }
+
+  cancelAiJob(input: CommandPayloadMap['ai.cancelJob']): { cancelled: boolean } {
+    const ctrl = this.activeAiAbortControllers.get(input.requestId);
+    if (!ctrl) return { cancelled: false };
+    ctrl.abort();
+    this.activeAiAbortControllers.delete(input.requestId);
+    return { cancelled: true };
+  }
+
+  async suggestAiRewrite(
+    input: CommandPayloadMap['ai.suggestRewrite'],
+    correlationId: string,
+  ): Promise<{ suggestion: ReviewSuggestion; model: string; provider: AiProviderId }> {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const { config, aiProvider } = this.assertAiConnectorReady();
+    const provider = input.provider ?? config.activeProvider;
+    if (provider === 'jina') {
+      throw new StudioError(
+        'VALIDATION_ERROR',
+        'Jina AI is a Research/OCR/Embeddings/Rerank connector. Select Ollama, Groq, or OpenRouter for passage rewrites.',
+      );
+    }
+    const apiKey = this.requireProviderKeyIfCloud(provider);
+    const effectiveProvider: AiProviderId = provider;
+
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      const result = await aiProvider.suggestRewrite({
+        provider: effectiveProvider,
+        config,
+        apiKey,
+        originalText: input.originalText,
+        instruction: input.instruction,
+        signal,
+      });
+      // Non-destructive: always create a ReviewSuggestion diff, never overwrite prose directly!
+      const suggestion = this.createReviewSuggestion(
+        {
+          projectId: input.projectId,
+          documentId: input.documentId,
+          originalText: input.originalText,
+          proposedText: result.proposedText,
+          authorName: `AI Copilot (${effectiveProvider}:${result.model})`,
+        },
+        correlationId,
+      );
+      return { suggestion, model: result.model, provider: effectiveProvider };
+    } finally {
+      cleanup();
+    }
+  }
+
+  async transcribeAiAudio(
+    input: CommandPayloadMap['ai.transcribeAudio'],
+  ): Promise<{ text: string; model: string }> {
+    this.getActiveSession(input.projectId);
+    const { config, aiProvider } = this.assertAiConnectorReady();
+    const apiKey = this.requireProviderKeyIfCloud('groq');
+    const cleanB64 = input.audioBase64.replace(/^data:[^;]+;base64,/, '');
+    const audioBuffer = Buffer.from(cleanB64, 'base64');
+    if (audioBuffer.length < 8) {
+      throw new StudioError('VALIDATION_ERROR', 'Audio payload is empty or malformed.');
+    }
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      return await aiProvider.transcribeAudio({
+        config,
+        apiKey,
+        audioBuffer,
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        signal,
+      });
+    } finally {
+      cleanup();
+    }
+  }
+
+  async captureAiUrl(
+    input: CommandPayloadMap['ai.captureUrl'],
+    correlationId: string,
+  ): Promise<{ asset: AssetRecord; source?: ResearchSource; markdownPreview: string }> {
+    const session = this.getActiveSession(input.projectId);
+    this.assertSessionWritable(session);
+    const { aiProvider } = this.assertAiConnectorReady();
+    const safeUrl = sanitizeLinkHref(input.url);
+    if (!safeUrl || (!safeUrl.startsWith('https://') && !safeUrl.startsWith('http://'))) {
+      throw new StudioError('VALIDATION_ERROR', 'Only http:// and https:// URLs can be captured.');
+    }
+    const apiKey = this.secretVault?.getSecret('jina') ?? null;
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      const captured = await aiProvider.captureUrl({
+        url: safeUrl,
+        apiKey,
+        signal,
+      });
+      const slug = sanitizeFolderName(captured.title || 'captured-web-source');
+      const asset = await this.storeAssetBuffer(
+        session,
+        `${slug}.md`,
+        Buffer.from(captured.markdown, 'utf8'),
+        correlationId,
+      );
+      let source: ResearchSource | undefined;
+      if (input.createResearchSource) {
+        source = this.createResearchSource(
+          {
+            projectId: input.projectId,
+            sourceType: 'web',
+            title: captured.title || safeUrl,
+            authors: [],
+            url: safeUrl,
+            assetId: asset.id,
+            language: session.manifest.language || 'en',
+            provenance: 'jina-reader-capture',
+          },
+          correlationId,
+        );
+      }
+      return {
+        asset,
+        ...(source ? { source } : {}),
+        markdownPreview: captured.markdown.slice(0, 600),
+      };
+    } finally {
+      cleanup();
+    }
+  }
+
+  async ocrAiImage(
+    input: CommandPayloadMap['ai.ocrImage'],
+  ): Promise<{ markdown: string; model: string }> {
+    const session = this.getActiveSession(input.projectId);
+    const { config, aiProvider } = this.assertAiConnectorReady();
+    const apiKey = this.requireProviderKeyIfCloud('jina');
+    const asset = session.db.getAsset(input.assetId);
+    if (!asset || !asset.mimeType.startsWith('image/')) {
+      throw new StudioError('ASSET_MISSING', 'Selected image asset was not found.');
+    }
+    const absPath = path.resolve(session.packagePath, asset.relativePath);
+    if (!fs.existsSync(absPath)) {
+      throw new StudioError('ASSET_MISSING', `Asset file missing on disk: ${asset.originalName}`);
+    }
+    const imageBuffer = fs.readFileSync(absPath);
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      return await aiProvider.ocrImage({
+        config,
+        apiKey,
+        imageBuffer,
+        mimeType: asset.mimeType,
+        signal,
+      });
+    } finally {
+      cleanup();
+    }
+  }
+
+  async rerankAiResearch(
+    input: CommandPayloadMap['ai.rerankResearch'],
+  ): Promise<{ results: Array<{ sourceId: string; title: string; score: number }> }> {
+    const session = this.getActiveSession(input.projectId);
+    const { config, aiProvider } = this.assertAiConnectorReady();
+    const apiKey = this.requireProviderKeyIfCloud('jina');
+    const sources = session.db.listResearchSources();
+    if (sources.length === 0) {
+      return { results: [] };
+    }
+    const docs = sources.map(
+      (s) =>
+        `${s.title}${s.authors.length ? ` by ${s.authors.join(', ')}` : ''}${s.publisher ? ` (${s.publisher})` : ''}`,
+    );
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      const ranked = await aiProvider.rerankDocuments({
+        config,
+        apiKey,
+        query: input.query,
+        documents: docs,
+        signal,
+      });
+      return {
+        results: ranked
+          .filter((r) => r.index >= 0 && r.index < sources.length)
+          .sort((a, b) => b.relevanceScore - a.relevanceScore)
+          .map((r) => ({
+            sourceId: sources[r.index]!.id,
+            title: sources[r.index]!.title,
+            score: Math.round(r.relevanceScore * 1000) / 1000,
+          })),
+      };
+    } finally {
+      cleanup();
+    }
+  }
+
+  async embedAiResearch(input: CommandPayloadMap['ai.embedResearch']): Promise<{
+    model: string;
+    results: Array<{ sourceId: string; title: string; score: number }>;
+  }> {
+    const session = this.getActiveSession(input.projectId);
+    const { config, aiProvider } = this.assertAiConnectorReady();
+    const apiKey = this.requireProviderKeyIfCloud('jina');
+    const sources = session.db.listResearchSources();
+    if (sources.length === 0) {
+      return { model: config.jinaEmbeddingsModel, results: [] };
+    }
+    const docs = sources.map(
+      (s) =>
+        `${s.title}${s.authors.length ? ` by ${s.authors.join(', ')}` : ''}${s.publisher ? ` (${s.publisher})` : ''}`,
+    );
+    const { signal, cleanup } = this.registerAiAbort(input.requestId);
+    try {
+      const { embeddings, model } = await aiProvider.embedTexts({
+        config,
+        apiKey,
+        inputs: [input.query, ...docs],
+        signal,
+      });
+      const queryVec = embeddings[0] ?? [];
+      const cosine = (a: number[], b: number[]): number => {
+        const len = Math.min(a.length, b.length);
+        if (len === 0) return 0;
+        let dot = 0;
+        let normA = 0;
+        let normB = 0;
+        for (let i = 0; i < len; i += 1) {
+          const va = a[i] ?? 0;
+          const vb = b[i] ?? 0;
+          dot += va * vb;
+          normA += va * va;
+          normB += vb * vb;
+        }
+        const denom = Math.sqrt(normA) * Math.sqrt(normB);
+        return denom > 0 ? dot / denom : 0;
+      };
+      const scored = sources.map((src, idx) => ({
+        sourceId: src.id,
+        title: src.title,
+        score: Math.round(cosine(queryVec, embeddings[idx + 1] ?? []) * 1000) / 1000,
+      }));
+      scored.sort((a, b) => b.score - a.score);
+      return { model, results: scored };
+    } finally {
+      cleanup();
+    }
   }
 
   getDiagnosticsSummary() {

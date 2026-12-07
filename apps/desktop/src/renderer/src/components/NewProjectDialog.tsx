@@ -130,8 +130,27 @@ export function NewProjectDialog(): React.ReactElement | null {
       title="New Portable Project"
       onClose={() => setOpen(false)}
       testId="new-project-dialog"
+      footer={
+        <div className="studio-stack" style={{ width: '100%', gap: '10px' }}>
+          {error ? <Banner tone="danger">{error}</Banner> : null}
+          <div className="studio-row studio-row--between">
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="new-project-form"
+              variant="primary"
+              disabled={loading}
+              data-testid="new-project-submit"
+            >
+              {loading ? 'Creating Package…' : 'Create Project'}
+            </Button>
+          </div>
+        </div>
+      }
     >
-      <form onSubmit={handleSubmit} className="studio-stack">
+      <form id="new-project-form" onSubmit={handleSubmit} className="studio-stack">
         <p className="studio-card__subtitle" style={{ marginBottom: 0 }}>
           All project types use the same portable, offline-first project package format.
         </p>
@@ -189,67 +208,72 @@ export function NewProjectDialog(): React.ReactElement | null {
           </div>
         </div>
 
-        <div className="studio-grid-2">
-          <div className="ucs-field">
-            <label htmlFor="np-subtitle" className="ucs-field__label">
-              Subtitle (optional)
-            </label>
-            <input
-              id="np-subtitle"
-              className="ucs-input"
-              value={subtitle}
-              onChange={(e) => setSubtitle(e.target.value)}
-            />
-          </div>
-          <div className="ucs-field">
-            <label htmlFor="np-author" className="ucs-field__label">
-              Author / Owner (optional)
-            </label>
-            <input
-              id="np-author"
-              className="ucs-input"
-              value={author}
-              onChange={(e) => setAuthor(e.target.value)}
-            />
-          </div>
-        </div>
+        <details className="ucs-disclosure" data-testid="new-project-advanced">
+          <summary>More options — subtitle, author, language, output</summary>
+          <div className="ucs-disclosure__body">
+            <div className="studio-grid-2">
+              <div className="ucs-field">
+                <label htmlFor="np-subtitle" className="ucs-field__label">
+                  Subtitle (optional)
+                </label>
+                <input
+                  id="np-subtitle"
+                  className="ucs-input"
+                  value={subtitle}
+                  onChange={(e) => setSubtitle(e.target.value)}
+                />
+              </div>
+              <div className="ucs-field">
+                <label htmlFor="np-author" className="ucs-field__label">
+                  Author / Owner (optional)
+                </label>
+                <input
+                  id="np-author"
+                  className="ucs-input"
+                  value={author}
+                  onChange={(e) => setAuthor(e.target.value)}
+                />
+              </div>
+            </div>
 
-        <div className="studio-grid-2">
-          <div className="ucs-field">
-            <label htmlFor="np-language" className="ucs-field__label">
-              Language
-            </label>
-            <input
-              id="np-language"
-              className="ucs-input"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-            />
-          </div>
-          <div className="ucs-field">
-            <label htmlFor="np-output" className="ucs-field__label">
-              Intended Output
-            </label>
-            <input
-              id="np-output"
-              className="ucs-input"
-              value={intendedOutput}
-              onChange={(e) => setIntendedOutput(e.target.value)}
-            />
-          </div>
-        </div>
+            <div className="studio-grid-2">
+              <div className="ucs-field">
+                <label htmlFor="np-language" className="ucs-field__label">
+                  Language
+                </label>
+                <input
+                  id="np-language"
+                  className="ucs-input"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                />
+              </div>
+              <div className="ucs-field">
+                <label htmlFor="np-output" className="ucs-field__label">
+                  Intended Output
+                </label>
+                <input
+                  id="np-output"
+                  className="ucs-input"
+                  value={intendedOutput}
+                  onChange={(e) => setIntendedOutput(e.target.value)}
+                />
+              </div>
+            </div>
 
-        <div className="ucs-field">
-          <label htmlFor="np-description" className="ucs-field__label">
-            Description (optional)
-          </label>
-          <textarea
-            id="np-description"
-            className="ucs-textarea"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </div>
+            <div className="ucs-field">
+              <label htmlFor="np-description" className="ucs-field__label">
+                Description (optional)
+              </label>
+              <textarea
+                id="np-description"
+                className="ucs-textarea"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+          </div>
+        </details>
 
         <div className="ucs-field">
           <label htmlFor="np-location" className="ucs-field__label">
@@ -271,21 +295,7 @@ export function NewProjectDialog(): React.ReactElement | null {
           </span>
         </div>
 
-        {error ? <Banner tone="danger">{error}</Banner> : null}
-
-        <div className="studio-row studio-row--between" style={{ marginTop: '8px' }}>
-          <Button variant="ghost" onClick={() => setOpen(false)}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={loading}
-            data-testid="new-project-submit"
-          >
-            {loading ? 'Creating Package…' : 'Create Project'}
-          </Button>
-        </div>
+        <button type="submit" hidden tabIndex={-1} aria-hidden="true" />
       </form>
     </Dialog>
   );

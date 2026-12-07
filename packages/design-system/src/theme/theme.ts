@@ -6,7 +6,7 @@ export const THEME_STORAGE_KEY = 'ucs-theme';
 export const CONTRAST_STORAGE_KEY = 'ucs-contrast';
 export const REDUCED_MOTION_STORAGE_KEY = 'ucs-reduced-motion';
 export const LIGHT_CANVAS_HEX = '#f7f4ee';
-export const DARK_CANVAS_HEX = '#111318';
+export const DARK_CANVAS_HEX = '#080615';
 export const LIGHT_HC_CANVAS_HEX = '#ffffff';
 export const DARK_HC_CANVAS_HEX = '#000000';
 
@@ -149,13 +149,13 @@ export function applyThemeToDocument(
  * Synchronously applies the cached theme & accessibility attributes before React mounts
  * to avoid startup flash without requiring an inline `<script>` (fully compliant with
  * Electron strict CSP `script-src 'self'`).
- * Defaults to `'light'` per Spec §34.1 when no user preference has been saved yet.
+ * Defaults to `'dark'` (Showcase Violet) when no user preference has been saved yet.
  */
 export function applyInitialCachedTheme(
   doc?: MinimalDocument | null,
   storage?: MinimalStorage | null,
 ): ThemePreference {
-  const cached = readCachedTheme(storage) ?? 'light';
+  const cached = readCachedTheme(storage) ?? 'dark';
   applyThemeToDocument(cached, doc);
   applyAccessibilityToDocument(readCachedAccessibility(storage), doc);
   return cached;

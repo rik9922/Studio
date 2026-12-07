@@ -38,7 +38,7 @@ describe('@ucs/persistence-sqlite', () => {
     const repo1 = new SqliteWorkspaceRepository(dbPath, defaultProjects);
     const initialPrefs = repo1.getPreferences();
     expect(initialPrefs.setupComplete).toBe(false);
-    expect(initialPrefs.theme).toBe('light');
+    expect(initialPrefs.theme).toBe('dark');
 
     repo1.savePreferences({ setupComplete: true, theme: 'dark', highContrast: true });
     repo1.saveLayout({
@@ -94,7 +94,7 @@ describe('@ucs/persistence-sqlite', () => {
     expect(reset.focusMode).toBe(false);
     repo2.close();
 
-    // Direct raw-SQL corruption of workspace_preferences.theme recovers safely to 'light' (§34.1)
+    // Direct raw-SQL corruption of workspace_preferences.theme recovers safely to 'dark'
     const rawDb = new DatabaseSync(dbPath);
     rawDb
       .prepare("UPDATE workspace_preferences SET value = 'corrupted-theme' WHERE key = 'theme'")
@@ -102,7 +102,7 @@ describe('@ucs/persistence-sqlite', () => {
     rawDb.close();
 
     const repo3 = new SqliteWorkspaceRepository(dbPath, defaultProjects);
-    expect(repo3.getPreferences().theme).toBe('light');
+    expect(repo3.getPreferences().theme).toBe('dark');
     repo3.close();
   });
 

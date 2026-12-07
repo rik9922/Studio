@@ -8,6 +8,8 @@ import {
   PROJECT_DB_SCHEMA_VERSION,
   StudioError,
   type AssetRecord,
+  type CodexEntry,
+  type CodexEntryKind,
   type CompositionFrame,
   type CompositionFrameFontFamily,
   type CompositionFrameImageFit,
@@ -15,6 +17,7 @@ import {
   type CompositionFrameType,
   type CompositionMasterPage,
   type CompositionPage,
+  type DocumentStatus,
   type DocumentSummary,
   type DocumentType,
   type EditionProfile,
@@ -416,12 +419,32 @@ function ensureColumn(
 
 function ensureAdditiveColumns(db: DatabaseSync): void {
   ensureColumn(db, 'documents', 'word_goal', 'INTEGER NOT NULL DEFAULT 1500');
+  ensureColumn(db, 'documents', 'status', "TEXT NOT NULL DEFAULT 'draft'");
+  ensureColumn(db, 'documents', 'synopsis', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'documents', 'excerpt', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'documents', 'word_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'documents', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sections', 'synopsis', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'composition_frames', 'font_family', "TEXT NOT NULL DEFAULT 'serif'");
   ensureColumn(db, 'composition_frames', 'text_align', "TEXT NOT NULL DEFAULT 'left'");
   ensureColumn(db, 'composition_frames', 'opacity', 'REAL NOT NULL DEFAULT 1');
   ensureColumn(db, 'composition_frames', 'rotation_deg', 'REAL NOT NULL DEFAULT 0');
   ensureColumn(db, 'composition_frames', 'image_fit', "TEXT NOT NULL DEFAULT 'cover'");
+  ensureColumn(db, 'composition_frames', 'linked_next_frame_id', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS codex_entries (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('character', 'location', 'term')),
+      name TEXT NOT NULL,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      summary TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_codex_entries_kind ON codex_entries(kind, name);
+  `);
 }
 
 class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
@@ -501,14 +524,23 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
   listDocuments(): DocumentSummary[] {
     const hasWordGoal = this.hasColumn('documents', 'word_goal');
+    const hasStatus = this.hasColumn('documents', 'status');
+    const hasDocSynopsis = this.hasColumn('documents', 'synopsis');
+    const hasExcerpt = this.hasColumn('documents', 'excerpt');
+    const hasWordCount = this.hasColumn('documents', 'word_count');
+    const hasSortOrder = this.hasColumn('documents', 'sort_order');
     const hasSynopsis = this.hasColumn('sections', 'synopsis');
     const docs = this.db
       .prepare(
         `SELECT id, project_id, title, document_type, language, ${
           hasWordGoal ? 'word_goal' : '1500 AS word_goal'
-        }, schema_version, created_at, updated_at
+        }, ${hasStatus ? 'status' : "'draft' AS status"}, ${
+          hasDocSynopsis ? 'synopsis' : "'' AS synopsis"
+        }, ${hasExcerpt ? 'excerpt' : "'' AS excerpt"}, ${
+          hasWordCount ? 'word_count' : '0 AS word_count'
+        }, ${hasSortOrder ? 'sort_order' : '0 AS sort_order'}, schema_version, created_at, updated_at
          FROM documents
-         ORDER BY created_at ASC`,
+         ORDER BY ${hasSortOrder ? 'sort_order ASC, ' : ''}created_at ASC`,
       )
       .all() as Array<{
       id: string;
@@ -517,6 +549,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       document_type: DocumentType;
       language: string;
       word_goal: number;
+      status: DocumentStatus;
+      synopsis: string;
+      excerpt: string;
+      word_count: number;
+      sort_order: number;
       schema_version: number;
       created_at: string;
       updated_at: string;
@@ -546,6 +583,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         projectId: doc.project_id,
         title: doc.title,
         documentType: doc.document_type,
+        status: (doc.status ?? 'draft') as DocumentStatus,
+        synopsis: doc.synopsis ?? '',
+        excerpt: doc.excerpt ?? '',
+        wordCount: Number(doc.word_count ?? 0),
+        sortOrder: Number(doc.sort_order ?? 0),
         language: doc.language,
         wordGoal: Number(doc.word_goal ?? 1500),
         schemaVersion: doc.schema_version,
@@ -566,12 +608,21 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
   getDocument(documentId: string): DocumentSummary | null {
     const hasWordGoal = this.hasColumn('documents', 'word_goal');
+    const hasStatus = this.hasColumn('documents', 'status');
+    const hasDocSynopsis = this.hasColumn('documents', 'synopsis');
+    const hasExcerpt = this.hasColumn('documents', 'excerpt');
+    const hasWordCount = this.hasColumn('documents', 'word_count');
+    const hasSortOrder = this.hasColumn('documents', 'sort_order');
     const hasSynopsis = this.hasColumn('sections', 'synopsis');
     const doc = this.db
       .prepare(
         `SELECT id, project_id, title, document_type, language, ${
           hasWordGoal ? 'word_goal' : '1500 AS word_goal'
-        }, schema_version, created_at, updated_at
+        }, ${hasStatus ? 'status' : "'draft' AS status"}, ${
+          hasDocSynopsis ? 'synopsis' : "'' AS synopsis"
+        }, ${hasExcerpt ? 'excerpt' : "'' AS excerpt"}, ${
+          hasWordCount ? 'word_count' : '0 AS word_count'
+        }, ${hasSortOrder ? 'sort_order' : '0 AS sort_order'}, schema_version, created_at, updated_at
          FROM documents
          WHERE id = ?`,
       )
@@ -583,6 +634,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           document_type: DocumentType;
           language: string;
           word_goal: number;
+          status: DocumentStatus;
+          synopsis: string;
+          excerpt: string;
+          word_count: number;
+          sort_order: number;
           schema_version: number;
           created_at: string;
           updated_at: string;
@@ -615,6 +671,11 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       projectId: doc.project_id,
       title: doc.title,
       documentType: doc.document_type,
+      status: (doc.status ?? 'draft') as DocumentStatus,
+      synopsis: doc.synopsis ?? '',
+      excerpt: doc.excerpt ?? '',
+      wordCount: Number(doc.word_count ?? 0),
+      sortOrder: Number(doc.sort_order ?? 0),
       language: doc.language,
       wordGoal: Number(doc.word_goal ?? 1500),
       schemaVersion: doc.schema_version,
@@ -641,12 +702,18 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     nowIso: string;
   }): DocumentSummary {
     this.assertWritable();
+    const maxOrderRow = this.db
+      .prepare(
+        'SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM documents WHERE project_id = ?',
+      )
+      .get(input.projectId) as { max_order: number };
+    const nextSortOrder = Number(maxOrderRow?.max_order ?? -1) + 1;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db
         .prepare(
-          `INSERT INTO documents (id, project_id, title, document_type, language, schema_version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO documents (id, project_id, title, document_type, language, sort_order, schema_version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.id,
@@ -654,6 +721,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           input.title,
           input.documentType,
           input.language,
+          nextSortOrder,
           PROJECT_DB_SCHEMA_VERSION,
           input.nowIso,
           input.nowIso,
@@ -681,6 +749,10 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
   updateDocument(input: {
     documentId: string;
     title?: string;
+    documentType?: DocumentType;
+    status?: DocumentStatus;
+    synopsis?: string;
+    sortOrder?: number;
     language?: string;
     wordGoal?: number;
     nowIso: string;
@@ -691,6 +763,10 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       throw new StudioError('DOCUMENT_NOT_FOUND', `Document "${input.documentId}" was not found.`);
     }
     const nextTitle = input.title ?? existing.title;
+    const nextType = input.documentType ?? existing.documentType;
+    const nextStatus = input.status ?? existing.status;
+    const nextSynopsis = input.synopsis ?? existing.synopsis;
+    const nextSortOrder = input.sortOrder ?? existing.sortOrder;
     const nextLang = input.language ?? existing.language;
     const nextWordGoal = input.wordGoal ?? existing.wordGoal;
 
@@ -698,9 +774,19 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     try {
       this.db
         .prepare(
-          'UPDATE documents SET title = ?, language = ?, word_goal = ?, updated_at = ? WHERE id = ?',
+          'UPDATE documents SET title = ?, document_type = ?, status = ?, synopsis = ?, sort_order = ?, language = ?, word_goal = ?, updated_at = ? WHERE id = ?',
         )
-        .run(nextTitle, nextLang, nextWordGoal, input.nowIso, input.documentId);
+        .run(
+          nextTitle,
+          nextType,
+          nextStatus,
+          nextSynopsis,
+          nextSortOrder,
+          nextLang,
+          nextWordGoal,
+          input.nowIso,
+          input.documentId,
+        );
 
       // Preserve existing indexed body text while updating title atomically (no duplicate/stale FTS5 rows)
       const existingSearch = this.db
@@ -728,6 +814,38 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     }
 
     return this.getDocument(input.documentId)!;
+  }
+
+  reorderDocuments(orderedDocumentIds: string[], nowIso: string): DocumentSummary[] {
+    this.assertWritable();
+    const existingDocs = this.listDocuments();
+    const existingSet = new Set(existingDocs.map((d) => d.id));
+    const orderedUnique: string[] = [];
+    for (const id of orderedDocumentIds) {
+      if (existingSet.has(id) && !orderedUnique.includes(id)) {
+        orderedUnique.push(id);
+      }
+    }
+    for (const doc of existingDocs) {
+      if (!orderedUnique.includes(doc.id)) {
+        orderedUnique.push(doc.id);
+      }
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stmt = this.db.prepare(
+        'UPDATE documents SET sort_order = ?, updated_at = ? WHERE id = ?',
+      );
+      orderedUnique.forEach((id, idx) => {
+        stmt.run(idx, nowIso, id);
+      });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listDocuments();
   }
 
   deleteDocument(documentId: string): boolean {
@@ -961,6 +1079,8 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     title: string;
     document: ManuscriptDocument;
     plainText: string;
+    wordCount?: number;
+    excerpt?: string;
     assetIds: string[];
     nowIso: string;
   }): { updatedAt: string } {
@@ -972,6 +1092,10 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
 
     const rootNodeId = `root:${input.documentId}`;
     const payloadJson = JSON.stringify(input.document);
+    const computedWords =
+      input.wordCount ?? (input.plainText.trim() ? input.plainText.trim().split(/\s+/).length : 0);
+    const computedExcerpt =
+      input.excerpt ?? input.plainText.replace(/\s+/g, ' ').trim().slice(0, 140);
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -986,8 +1110,8 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
         .run(rootNodeId, input.documentId, payloadJson, input.nowIso, input.nowIso);
 
       this.db
-        .prepare('UPDATE documents SET updated_at = ? WHERE id = ?')
-        .run(input.nowIso, input.documentId);
+        .prepare('UPDATE documents SET word_count = ?, excerpt = ?, updated_at = ? WHERE id = ?')
+        .run(computedWords, computedExcerpt, input.nowIso, input.documentId);
 
       // Update FTS5 full-text search index atomically
       this.db.prepare('DELETE FROM document_search WHERE document_id = ?').run(input.documentId);
@@ -2396,14 +2520,15 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
   private listFramesForPage(pageId: string): CompositionFrame[] {
     if (!this.hasTable('composition_frames')) return [];
     const hasExtended = this.hasColumn('composition_frames', 'font_family');
+    const hasLinked = this.hasColumn('composition_frames', 'linked_next_frame_id');
     const rows = this.db
       .prepare(
         hasExtended
-          ? `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit
+          ? `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit, ${hasLinked ? 'linked_next_frame_id' : 'NULL AS linked_next_frame_id'}
              FROM composition_frames
              WHERE page_id = ?
              ORDER BY z_index ASC, id ASC`
-          : `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, 'serif' AS font_family, 'left' AS text_align, 1 AS opacity, 0 AS rotation_deg, 'cover' AS image_fit
+          : `SELECT id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, 'serif' AS font_family, 'left' AS text_align, 1 AS opacity, 0 AS rotation_deg, 'cover' AS image_fit, NULL AS linked_next_frame_id
              FROM composition_frames
              WHERE page_id = ?
              ORDER BY z_index ASC, id ASC`,
@@ -2430,6 +2555,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       opacity: number;
       rotation_deg: number;
       image_fit: CompositionFrameImageFit;
+      linked_next_frame_id: string | null;
     }>;
 
     return rows.map((r) => ({
@@ -2454,6 +2580,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       opacity: typeof r.opacity === 'number' ? r.opacity : 1,
       rotationDeg: typeof r.rotation_deg === 'number' ? r.rotation_deg : 0,
       imageFit: r.image_fit ?? 'cover',
+      linkedNextFrameId: r.linked_next_frame_id ?? null,
     }));
   }
 
@@ -2660,6 +2787,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       opacity: number;
       rotationDeg: number;
       imageFit: CompositionFrameImageFit;
+      linkedNextFrameId: string | null;
     }>;
     nowIso: string;
   }): CompositionPage {
@@ -2673,8 +2801,8 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     try {
       this.db.prepare('DELETE FROM composition_frames WHERE page_id = ?').run(input.pageId);
       const insertFrame = this.db.prepare(
-        `INSERT INTO composition_frames (id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO composition_frames (id, page_id, frame_type, x_mm, y_mm, width_mm, height_mm, z_index, locked, visible, columns, text_content, asset_id, fill_color, stroke_color, font_size_pt, font_family, text_align, opacity, rotation_deg, image_fit, linked_next_frame_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const frame of input.frames) {
         insertFrame.run(
@@ -2699,6 +2827,7 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
           frame.opacity,
           frame.rotationDeg,
           frame.imageFit,
+          frame.linkedNextFrameId ?? null,
         );
       }
       this.db
@@ -2750,6 +2879,135 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
     return true;
   }
 
+  listCodexEntries(kind?: CodexEntryKind): CodexEntry[] {
+    if (!this.hasTable('codex_entries')) return [];
+    const rows = (
+      kind
+        ? this.db
+            .prepare(
+              `SELECT id, project_id, kind, name, aliases_json, summary, notes, created_at, updated_at
+               FROM codex_entries WHERE kind = ? ORDER BY name COLLATE NOCASE ASC`,
+            )
+            .all(kind)
+        : this.db
+            .prepare(
+              `SELECT id, project_id, kind, name, aliases_json, summary, notes, created_at, updated_at
+               FROM codex_entries ORDER BY kind ASC, name COLLATE NOCASE ASC`,
+            )
+            .all()
+    ) as Array<{
+      id: string;
+      project_id: string;
+      kind: CodexEntryKind;
+      name: string;
+      aliases_json: string;
+      summary: string;
+      notes: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      kind: r.kind,
+      name: r.name,
+      aliases: (() => {
+        try {
+          const parsed = JSON.parse(r.aliases_json) as unknown;
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      })(),
+      summary: r.summary,
+      notes: r.notes,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertCodexEntry(input: {
+    id: string;
+    projectId: string;
+    kind: CodexEntryKind;
+    name: string;
+    aliases: string[];
+    summary: string;
+    notes: string;
+    nowIso: string;
+  }): CodexEntry {
+    this.assertWritable();
+    const aliasesJson = JSON.stringify(input.aliases);
+    const existing = this.db
+      .prepare('SELECT id, created_at FROM codex_entries WHERE id = ?')
+      .get(input.id) as { id: string; created_at: string } | undefined;
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE codex_entries
+           SET kind = ?, name = ?, aliases_json = ?, summary = ?, notes = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.kind,
+          input.name,
+          aliasesJson,
+          input.summary,
+          input.notes,
+          input.nowIso,
+          input.id,
+        );
+      return {
+        id: input.id,
+        projectId: input.projectId,
+        kind: input.kind,
+        name: input.name,
+        aliases: input.aliases,
+        summary: input.summary,
+        notes: input.notes,
+        createdAt: existing.created_at,
+        updatedAt: input.nowIso,
+      };
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO codex_entries (id, project_id, kind, name, aliases_json, summary, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.projectId,
+        input.kind,
+        input.name,
+        aliasesJson,
+        input.summary,
+        input.notes,
+        input.nowIso,
+        input.nowIso,
+      );
+    return {
+      id: input.id,
+      projectId: input.projectId,
+      kind: input.kind,
+      name: input.name,
+      aliases: input.aliases,
+      summary: input.summary,
+      notes: input.notes,
+      createdAt: input.nowIso,
+      updatedAt: input.nowIso,
+    };
+  }
+
+  deleteCodexEntry(entryId: string): boolean {
+    this.assertWritable();
+    if (!this.hasTable('codex_entries')) return false;
+    const res = this.db.prepare('DELETE FROM codex_entries WHERE id = ?').run(entryId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   checkIntegrity(): { ok: boolean; details: string[] } {
     const rows = this.db.prepare('PRAGMA integrity_check').all() as Array<{
       integrity_check: string;
@@ -2788,6 +3046,9 @@ class SqliteProjectDatabaseHandle implements ProjectDatabaseHandle {
       }
       if (this.hasTable('composition_pages')) {
         this.db.prepare('UPDATE composition_pages SET project_id = ?').run(newProjectId);
+      }
+      if (this.hasTable('codex_entries')) {
+        this.db.prepare('UPDATE codex_entries SET project_id = ?').run(newProjectId);
       }
       this.db.exec('COMMIT');
     } catch (err) {

@@ -220,6 +220,126 @@ const marks: Record<string, MarkSpec> = {
       ];
     },
   },
+  commentAnchor: {
+    attrs: {
+      threadId: { default: '' },
+    },
+    inclusive: false,
+    excludes: '',
+    parseDOM: [
+      {
+        tag: 'span[data-thread-id]',
+        getAttrs(dom) {
+          return { threadId: (dom as HTMLElement).dataset['threadId'] ?? '' };
+        },
+      },
+    ],
+    toDOM(mark) {
+      return [
+        'span',
+        {
+          class: 'ucs-pm-comment-anchor',
+          'data-thread-id': String(mark.attrs['threadId'] ?? ''),
+        },
+        0,
+      ];
+    },
+  },
+  suggestionInsert: {
+    attrs: {
+      suggestionId: { default: '' },
+      authorName: { default: '' },
+    },
+    inclusive: true,
+    excludes: 'suggestionDelete',
+    parseDOM: [
+      {
+        tag: 'ins[data-suggestion-id]',
+        getAttrs(dom) {
+          const el = dom as HTMLElement;
+          return {
+            suggestionId: el.dataset['suggestionId'] ?? '',
+            authorName: el.dataset['author'] ?? '',
+          };
+        },
+      },
+    ],
+    toDOM(mark) {
+      return [
+        'ins',
+        {
+          class: 'ucs-pm-sug-insert',
+          'data-suggestion-id': String(mark.attrs['suggestionId'] ?? ''),
+          'data-author': String(mark.attrs['authorName'] ?? ''),
+          title: `Suggested insertion${mark.attrs['authorName'] ? ` by ${String(mark.attrs['authorName'])}` : ''}`,
+        },
+        0,
+      ];
+    },
+  },
+  suggestionDelete: {
+    attrs: {
+      suggestionId: { default: '' },
+      authorName: { default: '' },
+    },
+    inclusive: false,
+    excludes: 'suggestionInsert',
+    parseDOM: [
+      {
+        tag: 'del[data-suggestion-id]',
+        getAttrs(dom) {
+          const el = dom as HTMLElement;
+          return {
+            suggestionId: el.dataset['suggestionId'] ?? '',
+            authorName: el.dataset['author'] ?? '',
+          };
+        },
+      },
+    ],
+    toDOM(mark) {
+      return [
+        'del',
+        {
+          class: 'ucs-pm-sug-delete',
+          'data-suggestion-id': String(mark.attrs['suggestionId'] ?? ''),
+          'data-author': String(mark.attrs['authorName'] ?? ''),
+          title: `Suggested deletion${mark.attrs['authorName'] ? ` by ${String(mark.attrs['authorName'])}` : ''}`,
+        },
+        0,
+      ];
+    },
+  },
+  citation: {
+    attrs: {
+      sourceId: { default: '' },
+      label: { default: '' },
+    },
+    inclusive: false,
+    parseDOM: [
+      {
+        tag: 'span[data-citation-source-id]',
+        getAttrs(dom) {
+          const el = dom as HTMLElement;
+          return {
+            sourceId: el.dataset['citationSourceId'] ?? '',
+            label: el.dataset['citationLabel'] ?? '',
+          };
+        },
+      },
+    ],
+    toDOM(mark) {
+      return [
+        'span',
+        {
+          class: 'ucs-pm-citation',
+          'data-citation-source-id': String(mark.attrs['sourceId'] ?? ''),
+          'data-citation-label': String(mark.attrs['label'] ?? ''),
+          title: String(mark.attrs['label'] ?? 'Citation'),
+        },
+        0,
+      ];
+    },
+  },
 };
 
 export const manuscriptSchema = new Schema({ nodes, marks });
@@ -248,6 +368,25 @@ function canonicalMarkToPm(mark: ManuscriptMark): PmMark | null {
         title: mark.title ?? null,
       });
     }
+    case 'commentAnchor':
+      return manuscriptSchema.marks['commentAnchor']!.create({
+        threadId: mark.threadId,
+      });
+    case 'suggestionInsert':
+      return manuscriptSchema.marks['suggestionInsert']!.create({
+        suggestionId: mark.suggestionId,
+        authorName: mark.authorName ?? '',
+      });
+    case 'suggestionDelete':
+      return manuscriptSchema.marks['suggestionDelete']!.create({
+        suggestionId: mark.suggestionId,
+        authorName: mark.authorName ?? '',
+      });
+    case 'citation':
+      return manuscriptSchema.marks['citation']!.create({
+        sourceId: mark.sourceId,
+        label: mark.label ?? '',
+      });
     default:
       return null;
   }
@@ -402,6 +541,29 @@ function pmMarkToCanonical(mark: PmMark): ManuscriptMark | null {
       if (!safeHref) return null;
       const title = mark.attrs['title'] ? String(mark.attrs['title']) : undefined;
       return { type: 'link', href: safeHref, ...(title ? { title } : {}) };
+    }
+    case 'commentAnchor': {
+      const threadId = String(mark.attrs['threadId'] ?? '').trim();
+      return threadId ? { type: 'commentAnchor', threadId } : null;
+    }
+    case 'suggestionInsert': {
+      const suggestionId = String(mark.attrs['suggestionId'] ?? '').trim();
+      const authorName = mark.attrs['authorName'] ? String(mark.attrs['authorName']) : undefined;
+      return suggestionId
+        ? { type: 'suggestionInsert', suggestionId, ...(authorName ? { authorName } : {}) }
+        : null;
+    }
+    case 'suggestionDelete': {
+      const suggestionId = String(mark.attrs['suggestionId'] ?? '').trim();
+      const authorName = mark.attrs['authorName'] ? String(mark.attrs['authorName']) : undefined;
+      return suggestionId
+        ? { type: 'suggestionDelete', suggestionId, ...(authorName ? { authorName } : {}) }
+        : null;
+    }
+    case 'citation': {
+      const sourceId = String(mark.attrs['sourceId'] ?? '').trim();
+      const label = mark.attrs['label'] ? String(mark.attrs['label']) : undefined;
+      return sourceId ? { type: 'citation', sourceId, ...(label ? { label } : {}) } : null;
     }
     default:
       return null;

@@ -58,6 +58,12 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
 
       await page.waitForSelector('[data-testid="welcome-view"]', { timeout: 15000 });
 
+      // Verify WelcomeView has a 46px draggable titlebar at y=0
+      const welcomeBarBox = await page.locator('.studio-topbar').boundingBox();
+      expect(welcomeBarBox).not.toBeNull();
+      expect(welcomeBarBox!.y).toBe(0);
+      expect(welcomeBarBox!.height).toBe(46);
+
       // Verify Electron hardening inside live renderer (§9.1)
       const hardening = await page.evaluate(async () => {
         const w = window as unknown as Record<string, unknown>;
@@ -84,38 +90,44 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
         disallowedCode: 'PERMISSION_DENIED',
       });
 
-      // Verify Daylight Studio Light theme is the default on first launch (§34.1, UCS-SHELL-009)
+      // Verify Showcase Violet Dark theme is the default on first launch (UCS-SHELL-009)
       const initialThemeState = await page.evaluate(() => ({
         theme: document.documentElement.dataset['theme'],
         bg: getComputedStyle(document.body).backgroundColor,
       }));
       expect(initialThemeState).toEqual({
-        theme: 'light',
-        bg: 'rgb(247, 244, 238)',
+        theme: 'dark',
+        bg: 'rgb(8, 6, 21)',
       });
       const initialWindowBg = await app1.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0]?.getBackgroundColor(),
       );
-      expect(initialWindowBg?.toLowerCase()).toBe('#f7f4ee');
+      expect(initialWindowBg?.toLowerCase()).toBe('#080615');
 
-      // Exercise WelcomeView top-right ThemeToggle (Light -> Dark -> Light)
-      await page.getByTestId('welcome-theme-toggle-btn').click();
-      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
-      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
-        'rgb(17, 19, 24)',
-      );
+      // Exercise WelcomeView top-right ThemeToggle (Dark -> Light -> Dark)
       await page.getByTestId('welcome-theme-toggle-btn').click();
       await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'light');
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(247, 244, 238)',
+      );
+      await page.getByTestId('welcome-theme-toggle-btn').click();
+      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
 
       // Accept first-launch setup (§23.1)
       await page.getByTestId('welcome-continue-btn').click();
       await page.waitForSelector('[data-testid="home-view"]');
 
-      // Exercise HomeView top-right ThemeToggle (Light -> Dark -> Light)
-      await page.getByTestId('home-theme-toggle-btn').click();
-      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
+      // Verify HomeView has a 46px draggable titlebar at y=0
+      const homeBarBox = await page.locator('.studio-topbar').boundingBox();
+      expect(homeBarBox).not.toBeNull();
+      expect(homeBarBox!.y).toBe(0);
+      expect(homeBarBox!.height).toBe(46);
+
+      // Exercise HomeView top-right ThemeToggle (Dark -> Light -> Dark)
       await page.getByTestId('home-theme-toggle-btn').click();
       await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'light');
+      await page.getByTestId('home-theme-toggle-btn').click();
+      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
 
       // Create a new portable project (§23.2)
       await page.getByTestId('home-new-project-btn').click();
@@ -162,34 +174,43 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowRight');
 
-      // Verify Command Palette (UCS-SHELL-006) toggles Focus Mode while preserving SaveStateBadge
+      // Verify Command Palette (UCS-SHELL-006) toggles Hide Panels while preserving SaveStateBadge
       await page.getByTestId('topbar-command-palette-btn').click();
       await page.waitForSelector('[data-testid="command-palette"]');
-      await page.getByTestId('command-palette-input').fill('Enter Focus Mode');
+      await page.getByTestId('command-palette-input').fill('Hide Panels');
       await page.keyboard.press('Enter');
 
-      // Side panels hidden in Focus Mode, but SaveStateBadge stays visible (§24.4)
+      // Side panels hidden in Hide Panels mode, but SaveStateBadge stays visible (§24.4)
       await page.waitForFunction(() => !document.querySelector('[data-testid="left-navigator"]'));
       expect(await page.getByTestId('save-state-badge').isVisible()).toBe(true);
 
-      // Exit Focus Mode and collapse only the right inspector to verify persisted layout
+      // Show Panels again and collapse only the right inspector to verify persisted layout
       await page.getByTestId('toggle-focus-mode-btn').click();
       await page.waitForSelector('[data-testid="left-navigator"]');
       await page.getByTestId('toggle-right-panel-btn').click();
       await page.waitForFunction(() => !document.querySelector('[data-testid="right-inspector"]'));
 
-      // Quick-toggle Dark mode from workspace top-right bar and verify live token switch (UCS-SHELL-009)
+      // Quick-toggle Light mode from workspace top-right bar and verify live token switch (UCS-SHELL-009)
       await page.getByTestId('topbar-theme-toggle-btn').click();
-      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
-      const darkCanvasBg = await page.evaluate(
+      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'light');
+      const lightCanvasBg = await page.evaluate(
         () => getComputedStyle(document.body).backgroundColor,
       );
-      expect(darkCanvasBg).toBe('rgb(17, 19, 24)');
+      expect(lightCanvasBg).toBe('rgb(247, 244, 238)');
       expect(await page.getByTestId('topbar-theme-toggle-btn').getAttribute('aria-pressed')).toBe(
-        'true',
+        'false',
       );
 
-      // Exercise Command Palette theme command (Dark -> Light)
+      // Exercise Command Palette theme command (Light -> Dark -> Light)
+      await page.getByTestId('topbar-command-palette-btn').click();
+      await page.waitForSelector('[data-testid="command-palette"]');
+      await page.getByTestId('command-palette-input').fill('Theme: Dark');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.documentElement.dataset['theme'] === 'dark');
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(8, 6, 21)',
+      );
+
       await page.getByTestId('topbar-command-palette-btn').click();
       await page.waitForSelector('[data-testid="command-palette"]');
       await page.getByTestId('command-palette-input').fill('Theme: Light');
@@ -200,6 +221,24 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
       // and live prefers-color-scheme tracking while theme === 'system'
       await page.getByRole('button', { name: 'Preferences', exact: true }).click();
       await page.waitForSelector('[data-testid="preferences-view"]');
+
+      // P3: Verify Optional BYOK AI Connectors section defaults to Disabled (Offline)
+      await page.waitForSelector('[data-testid="pref-ai-connectors"]');
+      expect(await page.getByTestId('pref-ai-connectors').textContent()).toContain(
+        'Disabled (Offline)',
+      );
+      await page.getByTestId('pref-ai-enabled-toggle').check();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="pref-ai-connectors"]')?.textContent ?? '').includes(
+          'Enabled (Explicit Only)',
+        ),
+      );
+      await page.getByTestId('pref-ai-enabled-toggle').uncheck();
+
+      const prefBarBox = await page.locator('.studio-topbar').boundingBox();
+      expect(prefBarBox).not.toBeNull();
+      expect(prefBarBox!.y).toBe(0);
+      expect(prefBarBox!.height).toBe(46);
 
       const lightOption = page.getByTestId('pref-theme-option-light');
       await lightOption.focus();
@@ -215,7 +254,7 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
       // Verify live OS appearance changes update CSS tokens + Following OS badge without restart
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForFunction(
-        () => getComputedStyle(document.body).backgroundColor === 'rgb(17, 19, 24)',
+        () => getComputedStyle(document.body).backgroundColor === 'rgb(8, 6, 21)',
       );
       await page.waitForSelector('text=Following OS (Dark)');
 
@@ -371,16 +410,23 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
       await page.getByTestId('topbar-home-btn').click();
       await page.waitForSelector('[data-testid="home-view"]');
 
-      // Rename from Home
+      // Rename from Home with a long title to verify topbar truncation & banner placement below titlebar
       await page.getByRole('button', { name: 'Rename', exact: true }).first().click();
       await page.waitForSelector('[data-testid="rename-project-dialog"]');
-      await page.getByTestId('rename-project-input').fill('E2E Renamed Manuscript');
+      await page
+        .getByTestId('rename-project-input')
+        .fill('E2E Renamed Manuscript With A Very Long Title For Topbar Ellipsis Verification');
       await page.getByTestId('rename-project-submit').click();
       await page.waitForSelector('text=E2E Renamed Manuscript');
 
+      // Global banner must render BELOW the 46px titlebar (never overlapping macOS traffic lights)
+      const homeBannerBox = await page.locator('.studio-banner-wrap').boundingBox();
+      expect(homeBannerBox).not.toBeNull();
+      expect(homeBannerBox!.y).toBeGreaterThanOrEqual(46);
+
       // Duplicate from Home
       await page.getByRole('button', { name: 'Duplicate', exact: true }).first().click();
-      await page.waitForSelector('text=E2E Renamed Manuscript (Copy)');
+      await page.waitForSelector('text=(Copy)');
 
       // Archive and toggle "Show archived"
       await page.getByRole('button', { name: 'Archive', exact: true }).first().click();
@@ -430,6 +476,42 @@ describe('M1 Desktop Shell & Portable Project Package E2E (Electron)', () => {
       // Healthy project still opens cleanly after corrupted project errors
       await page.getByRole('button', { name: 'Open', exact: true }).first().click();
       await page.waitForSelector('[data-testid="workspace-view"]');
+      const topbarLayout = await page.evaluate(() => {
+        const bar = document.querySelector('.studio-topbar') as HTMLElement | null;
+        const brand = document.querySelector(
+          '[data-testid="workspace-project-title"]',
+        ) as HTMLElement | null;
+        const crumb = document.querySelector('.studio-topbar__crumb') as HTMLElement | null;
+        return {
+          scrollWidth: bar?.scrollWidth ?? 0,
+          clientWidth: bar?.clientWidth ?? 0,
+          brandHeight: brand?.getBoundingClientRect().height ?? 0,
+          crumbWidth: crumb?.getBoundingClientRect().width ?? 0,
+          barY: bar?.getBoundingClientRect().y ?? -1,
+        };
+      });
+      expect(topbarLayout.barY).toBe(0);
+      expect(topbarLayout.scrollWidth).toBeLessThanOrEqual(topbarLayout.clientWidth);
+      expect(topbarLayout.brandHeight).toBeLessThanOrEqual(24);
+      expect(topbarLayout.crumbWidth).toBeGreaterThanOrEqual(40);
+
+      // Verify minimum supported window width (920x620) also has zero topbar horizontal overflow
+      await app2.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0]?.setSize(920, 620);
+      });
+      await page.waitForFunction(() => window.innerWidth <= 940);
+      const narrowTopbar = await page.evaluate(() => {
+        const bar = document.querySelector('.studio-topbar') as HTMLElement | null;
+        return {
+          scrollWidth: bar?.scrollWidth ?? 0,
+          clientWidth: bar?.clientWidth ?? 0,
+        };
+      });
+      expect(narrowTopbar.scrollWidth).toBeLessThanOrEqual(narrowTopbar.clientWidth);
+      await app2.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0]?.setSize(1360, 860);
+      });
+      await page.waitForFunction(() => window.innerWidth >= 1340);
       expect(
         await page.getByTestId('left-navigator').evaluate((el) => (el as HTMLElement).style.width),
       ).toBe('340px');

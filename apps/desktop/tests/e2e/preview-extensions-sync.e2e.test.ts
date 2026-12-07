@@ -91,7 +91,8 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
       await editor.waitFor({ state: 'visible' });
       await editor.click();
       await page.keyboard.type('Sample chapter prose for 3D spread preview and sync verification.');
-      await page.getByTestId('toolbar-save-revision-btn').click();
+      await page.getByTestId('toolbar-overflow-btn').click();
+      await page.getByTestId('overflow-save-revision-btn').click();
       await page.waitForSelector('[data-testid="inspector-revisions-list"]');
 
       // Find & Replace inside ProseMirror editor
@@ -139,6 +140,17 @@ describe('Waves C-E E2E: 3D Preview, Extension Manager & Optional Sync (Real Ele
         (
           document.querySelector('[data-testid="preview3d-status-banner"]')?.textContent ?? ''
         ).includes('Exported 3D promotional PNG'),
+      );
+
+      // P2: Hardcover/Paperback toggle, Material Finishes, Hero Camera Preset, & Transparent PNG
+      await page.getByTestId('preview3d-binding-select').selectOption('paperback');
+      await page.getByTestId('preview3d-finish-select').selectOption('linen');
+      await page.getByTestId('preview3d-camera-hero').click();
+      await page.getByTestId('preview3d-export-transparent-btn').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="preview3d-status-banner"]')?.textContent ?? ''
+        ).includes('transparent 3D promotional PNG'),
       );
 
       await page.getByTestId('preview3d-return-2d-btn').click();

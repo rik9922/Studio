@@ -20,7 +20,7 @@ import {
   type PickSavePathResult,
   type ThemePreference,
 } from '@ucs/contracts';
-import type { DirectoryPickerPort, PdfRendererPort } from '@ucs/domain';
+import type { DirectoryPickerPort, PdfRendererPort, SvgRasterizerPort } from '@ucs/domain';
 import {
   getSqliteVersion,
   LocalRedactedLogger,
@@ -29,14 +29,20 @@ import {
 } from '@ucs/persistence-sqlite';
 import {
   cleanupIncompleteStagingPackages,
+  extractTocPageNumbersFromPdf,
   FilesystemProjectPackageStore,
+  injectTocPageNumbers,
 } from '@ucs/project-format';
 import {
   attachWindowSecurityGuards,
   buildContentSecurityPolicy,
+  buildPdfRendererContentSecurityPolicy,
   getHardenedWebPreferences,
   isAllowedAppUrl,
 } from './security.js';
+import { ElectronSecretVault } from './secret-vault.js';
+import { MainAiProviderAdapter } from './ai-provider.js';
+import { buildContextMenuTemplate } from './context-menu.js';
 
 let mainWindow: BrowserWindow | null = null;
 let appService: StudioApplicationService | null = null;
@@ -128,50 +134,271 @@ class ElectronDirectoryPicker implements DirectoryPickerPort {
   }
 }
 
+const PDF_RENDER_PARTITION = 'ucs-pdf-render';
+let pdfRenderSessionConfigured = false;
+
+function ensurePdfRenderPartition(): string {
+  if (!pdfRenderSessionConfigured) {
+    pdfRenderSessionConfigured = true;
+    const pdfSession = session.fromPartition(PDF_RENDER_PARTITION);
+    const pdfCsp = buildPdfRendererContentSecurityPolicy();
+    pdfSession.webRequest.onHeadersReceived((details, callback) => {
+      const cleanedHeaders: Record<string, string | string[]> = {};
+      for (const [key, value] of Object.entries(details.responseHeaders ?? {})) {
+        if (key.toLowerCase() !== 'content-security-policy') {
+          cleanedHeaders[key] = value;
+        }
+      }
+      cleanedHeaders['Content-Security-Policy'] = [pdfCsp];
+      callback({
+        responseHeaders: cleanedHeaders,
+      });
+    });
+  }
+  return PDF_RENDER_PARTITION;
+}
+
 class ElectronPdfRenderer implements PdfRendererPort {
+  private async measureTocPageNumbers(options: {
+    tempHtmlPath: string;
+    pageWidthInches: number;
+    pageHeightInches: number;
+    marginTopMm?: number;
+    marginBottomMm?: number;
+    marginInsideMm?: number;
+    marginOutsideMm?: number;
+  }): Promise<Record<string, number>> {
+    const pxPerIn = 96;
+    const mmToPx = (mm: number) => (mm / 25.4) * pxPerIn;
+    const printableWidthPx = Math.max(
+      200,
+      Math.round(
+        options.pageWidthInches * pxPerIn -
+          mmToPx((options.marginInsideMm ?? 22) + (options.marginOutsideMm ?? 18)),
+      ),
+    );
+    const printableHeightPx = Math.max(
+      200,
+      Math.round(
+        options.pageHeightInches * pxPerIn -
+          mmToPx((options.marginTopMm ?? 20) + (options.marginBottomMm ?? 20)),
+      ),
+    );
+
+    const partition = ensurePdfRenderPartition();
+    const measureWin = new BrowserWindow({
+      show: false,
+      width: printableWidthPx,
+      height: printableHeightPx,
+      useContentSize: true,
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+      },
+    });
+    measureWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    measureWin.webContents.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+
+    try {
+      await measureWin.loadFile(options.tempHtmlPath);
+      const result = (await measureWin.webContents.executeJavaScript(`
+        (async () => {
+          if (document.fonts && document.fonts.ready) {
+            await document.fonts.ready;
+          }
+          const pageH = ${printableHeightPx};
+          const coverEl = document.querySelector('.ucs-cover-page');
+          const titleEl = document.querySelector('.ucs-title-page');
+          const tocEl = document.querySelector('.ucs-toc');
+          const bodyEl = document.querySelector('.ucs-manuscript-body');
+          let frontPages = 0;
+          if (coverEl) frontPages += 1;
+          if (titleEl) frontPages += Math.max(1, Math.ceil(titleEl.getBoundingClientRect().height / pageH));
+          if (tocEl) frontPages += Math.max(1, Math.ceil(tocEl.getBoundingClientRect().height / pageH));
+          if (!bodyEl) return {};
+          const bodyStartTop = bodyEl.getBoundingClientRect().top + window.scrollY;
+          const headings = Array.from(bodyEl.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'));
+          const map = {};
+          let sectionBaseTop = bodyStartTop;
+          let currentPageOffset = 0;
+          for (const h of headings) {
+            const top = h.getBoundingClientRect().top + window.scrollY;
+            if (h.classList.contains('ucs-chapter-break') && h.previousElementSibling) {
+              const prevBottom = h.previousElementSibling.getBoundingClientRect().bottom + window.scrollY;
+              const prevHeight = Math.max(1, prevBottom - sectionBaseTop);
+              const prevPages = Math.max(1, Math.ceil(prevHeight / pageH));
+              currentPageOffset += prevPages;
+              sectionBaseTop = top;
+            }
+            const localPage = Math.floor(Math.max(0, top - sectionBaseTop) / pageH) + 1;
+            map[h.id] = frontPages + currentPageOffset + localPage;
+          }
+          return map;
+        })()
+      `)) as Record<string, number>;
+      return result && typeof result === 'object' ? result : {};
+    } catch {
+      return {};
+    } finally {
+      if (!measureWin.isDestroyed()) {
+        measureWin.destroy();
+      }
+    }
+  }
+
   async renderHtmlToPdf(options: {
     html: string;
     outputPath: string;
     pageWidthInches: number;
     pageHeightInches: number;
+    marginTopMm?: number;
+    marginBottomMm?: number;
+    marginInsideMm?: number;
+    marginOutsideMm?: number;
   }): Promise<{ byteSize: number; validator: string }> {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ucs-pdf-render-'));
     const tempHtmlPath = path.join(tempDir, 'edition.html');
     fs.writeFileSync(tempHtmlPath, options.html, 'utf8');
+
+    const partition = ensurePdfRenderPartition();
+    const hasToc = options.html.includes('class="ucs-toc"') && options.html.includes('href="#');
 
     const pdfWin = new BrowserWindow({
       show: false,
       width: 900,
       height: 1200,
       webPreferences: {
+        partition,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
         javascript: false,
       },
     });
+    pdfWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    pdfWin.webContents.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+
+    const printOptions: Electron.PrintToPDFOptions = {
+      printBackground: true,
+      preferCSSPageSize: true,
+      pageSize: {
+        width: options.pageWidthInches,
+        height: options.pageHeightInches,
+      },
+    };
 
     try {
       await pdfWin.loadFile(tempHtmlPath);
-      const pdfBuf = await pdfWin.webContents.printToPDF({
-        printBackground: true,
-        preferCSSPageSize: true,
-        pageSize: {
-          width: options.pageWidthInches,
-          height: options.pageHeightInches,
-        },
-      });
+      let pdfBuf = await pdfWin.webContents.printToPDF(printOptions);
+
+      if (hasToc) {
+        let pageMap = extractTocPageNumbersFromPdf(pdfBuf);
+        if (Object.keys(pageMap).length === 0) {
+          pageMap = await this.measureTocPageNumbers({
+            tempHtmlPath,
+            pageWidthInches: options.pageWidthInches,
+            pageHeightInches: options.pageHeightInches,
+            marginTopMm: options.marginTopMm,
+            marginBottomMm: options.marginBottomMm,
+            marginInsideMm: options.marginInsideMm,
+            marginOutsideMm: options.marginOutsideMm,
+          });
+        }
+        if (Object.keys(pageMap).length > 0) {
+          const pass2Html = injectTocPageNumbers(options.html, pageMap);
+          fs.writeFileSync(tempHtmlPath, pass2Html, 'utf8');
+          await pdfWin.loadFile(tempHtmlPath);
+          pdfBuf = await pdfWin.webContents.printToPDF(printOptions);
+
+          // Stabilize if injecting TOC page numbers altered frontmatter pagination
+          const verifiedMap = extractTocPageNumbersFromPdf(pdfBuf);
+          const changed =
+            Object.keys(verifiedMap).length > 0 &&
+            Object.keys(verifiedMap).some((id) => verifiedMap[id] !== pageMap[id]);
+          if (changed) {
+            const pass3Html = injectTocPageNumbers(options.html, verifiedMap);
+            fs.writeFileSync(tempHtmlPath, pass3Html, 'utf8');
+            await pdfWin.loadFile(tempHtmlPath);
+            pdfBuf = await pdfWin.webContents.printToPDF(printOptions);
+          }
+        }
+      }
+
       fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
       const tmpDest = `${options.outputPath}.tmp-${process.pid}-${Date.now()}`;
       fs.writeFileSync(tmpDest, pdfBuf);
       fs.renameSync(tmpDest, options.outputPath);
       return {
         byteSize: pdfBuf.length,
-        validator: 'Electron Chromium Print-to-PDF (ADR-006)',
+        validator: 'Electron Chromium Two-Pass Print-to-PDF (ADR-006)',
       };
     } finally {
       if (!pdfWin.isDestroyed()) {
         pdfWin.destroy();
+      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+}
+
+class ElectronSvgRasterizer implements SvgRasterizerPort {
+  async rasterizeSvgToPng(
+    svgData: Buffer,
+    width?: number | null,
+    height?: number | null,
+  ): Promise<{ data: Buffer; width: number; height: number } | null> {
+    const targetW = Math.max(120, Math.min(1600, Math.round(width ?? 600)));
+    const targetH = Math.max(120, Math.min(2000, Math.round(height ?? 800)));
+    const partition = ensurePdfRenderPartition();
+    const win = new BrowserWindow({
+      show: false,
+      width: targetW,
+      height: targetH,
+      useContentSize: true,
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        javascript: false,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ucs-svg-png-'));
+    try {
+      const dataUrl = `data:image/svg+xml;base64,${svgData.toString('base64')}`;
+      const htmlPath = path.join(tempDir, 'svg.html');
+      fs.writeFileSync(
+        htmlPath,
+        `<!DOCTYPE html><html><body style="margin:0;padding:0;overflow:hidden;background:#ffffff;"><img src="${dataUrl}" style="width:${targetW}px;height:${targetH}px;display:block;object-fit:contain;" /></body></html>`,
+        'utf8',
+      );
+      await win.loadFile(htmlPath);
+      const image = await win.webContents.capturePage({
+        x: 0,
+        y: 0,
+        width: targetW,
+        height: targetH,
+      });
+      return { data: image.toPNG(), width: targetW, height: targetH };
+    } catch {
+      return null;
+    } finally {
+      if (!win.isDestroyed()) {
+        win.destroy();
       }
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -426,7 +653,7 @@ function installApplicationMenu(): void {
 }
 
 const LIGHT_WINDOW_BG = '#f7f4ee';
-const DARK_WINDOW_BG = '#111318';
+const DARK_WINDOW_BG = '#080615';
 const LIGHT_HC_WINDOW_BG = '#ffffff';
 const DARK_HC_WINDOW_BG = '#000000';
 
@@ -449,7 +676,7 @@ function syncNativeTheme(theme: ThemePreference, highContrast = false): void {
 }
 
 function createMainWindow(
-  initialTheme: ThemePreference = 'light',
+  initialTheme: ThemePreference = 'dark',
   initialHighContrast = false,
   windowStatePath?: string,
 ): BrowserWindow {
@@ -484,6 +711,13 @@ function createMainWindow(
   });
 
   attachWindowSecurityGuards(win, devOrigin);
+
+  win.webContents.on('context-menu', (_event, params) => {
+    const template = buildContextMenuTemplate(params, win.webContents);
+    if (template.length === 0) return;
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: win });
+  });
 
   if (windowStatePath) {
     let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -545,6 +779,11 @@ async function bootstrap(): Promise<void> {
   }
 
   const pdfRenderer = new ElectronPdfRenderer();
+  const svgRasterizer = new ElectronSvgRasterizer();
+  const secretVault = new ElectronSecretVault(
+    path.join(dirs.userDataDir, 'vault', 'byok-secrets.json'),
+  );
+  const aiProvider = new MainAiProviderAdapter();
 
   appService = new StudioApplicationService({
     workspaceRepo,
@@ -554,6 +793,9 @@ async function bootstrap(): Promise<void> {
     directoryPicker: picker,
     environmentProbe: envProbe,
     pdfRenderer,
+    svgRasterizer,
+    secretVault,
+    aiProvider,
     emitEvent: broadcastEvent,
   });
 
@@ -634,7 +876,7 @@ app.whenReady().then(() => {
       const dirs = resolveDataDirectories();
       const windowStatePath = path.join(dirs.userDataDir, 'workspace', 'window-state.json');
       mainWindow = createMainWindow(
-        currentPrefs?.theme ?? 'light',
+        currentPrefs?.theme ?? 'dark',
         currentPrefs?.highContrast ?? false,
         windowStatePath,
       );

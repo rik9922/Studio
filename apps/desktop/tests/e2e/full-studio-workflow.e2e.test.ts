@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { inspectPdfStructure } from '@ucs/project-format';
 import { _electron as electron } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -85,7 +86,16 @@ describe('Full-Stack M2–M7 Studio E2E (Real Electron App)', () => {
       await page.getByTestId('new-project-submit').click();
       await page.waitForSelector('[data-testid="workspace-view"]');
 
-      // 2. ProseMirror Writing Studio: type content, verify Cmd/Ctrl+B doesn't hijack Navigator, insert table, save revision checkpoint
+      // 2. ProseMirror Writing Studio: verify 40px single-row toolbar, Cmd/Ctrl+B, slash menu, selection bubble, save revision
+      const toolbarBox = await page.getByTestId('manuscript-toolbar').boundingBox();
+      expect(toolbarBox).not.toBeNull();
+      expect(toolbarBox!.height).toBeLessThanOrEqual(42);
+      expect(
+        await page
+          .locator('[data-testid="manuscript-toolbar"] [data-testid="toolbar-save-revision-btn"]')
+          .count(),
+      ).toBe(0);
+
       const editor = page.getByTestId('manuscript-prosemirror-editor');
       await editor.waitFor({ state: 'visible' });
       await editor.click();
@@ -93,13 +103,45 @@ describe('Full-Stack M2–M7 Studio E2E (Real Electron App)', () => {
       await page.keyboard.press(`${modKey}+b`);
       expect(await page.getByTestId('left-navigator').isVisible()).toBe(true);
       await page.keyboard.type(' Opening manuscript paragraph with unique keyword ZephyrRidge.');
-      await page.getByTestId('toolbar-insert-table-btn').click();
-      await page.getByTestId('toolbar-save-revision-btn').click();
 
-      // Verify revision appears in Inspector and word count updates
+      // Test '/' slash menu inserts heading cleanly
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('/h2');
+      await page.waitForSelector('[data-testid="editor-slash-menu"]');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Survey Table');
+      await page.keyboard.press('Enter');
+
+      // Test Composition Mode hides topbar, tabs, sidebars, statusbar with 652px centered paper
+      await page.getByTestId('doc-composition-mode-btn').click();
+      await page.waitForSelector('[data-testid="composition-mode-backdrop"]');
+      expect(await page.locator('.studio-topbar').count()).toBe(0);
+      expect(await page.locator('.studio-statusbar').count()).toBe(0);
+      const paperBox = await page.locator('.ucs-composition-paper').boundingBox();
+      expect(paperBox).not.toBeNull();
+      expect(paperBox!.width).toBeLessThanOrEqual(654);
+      await page.getByTestId('exit-composition-mode-btn').click();
+      await page.waitForSelector('.studio-topbar');
+
+      await page.getByTestId('toolbar-insert-table-btn').click();
+      await page.getByTestId('toolbar-overflow-btn').click();
+      await page.getByTestId('overflow-save-revision-btn').click();
+
+      // Verify Tabbed Inspector switches cleanly (History auto-active after Save Revision)
       await page.waitForSelector('[data-testid="inspector-revisions-list"]');
       expect(await page.getByTestId('inspector-revisions-list').textContent()).toContain('Rev #1');
+      await page.getByTestId('inspector-status-revise').click();
+      await page.getByTestId('inspector-tab-outline').click();
+      await page.waitForSelector('[data-testid="inspector-metadata-disclosure"]');
       expect(await page.getByTestId('statusbar-word-count').textContent()).toMatch(/\d+ words/);
+
+      // Verify 44px Icon Ribbon, Scene/Chapter Binder, Daily Goal Ring, and Sprint Timer (P1)
+      expect(await page.getByTestId('left-icon-ribbon').isVisible()).toBe(true);
+      expect(await page.getByTestId('binder-group-chapters').isVisible()).toBe(true);
+      expect(await page.getByTestId('rituals-goal-ring').isVisible()).toBe(true);
+      await page.getByTestId('sprint-start-pause-btn').click();
+      expect(await page.getByTestId('sprint-start-pause-btn').textContent()).toContain('Pause');
+      await page.getByTestId('sprint-start-pause-btn').click();
 
       // 2b. Create second document, then test fast tab switch (<600ms debounce) does NOT cross-overwrite documents
       await page.getByTestId('nav-new-doc-btn').click();
@@ -204,9 +246,15 @@ describe('Full-Stack M2–M7 Studio E2E (Real Electron App)', () => {
       const epubFile = exportFiles.find((f) => f.endsWith('.epub'));
       expect(pdfFile).toBeTruthy();
       expect(epubFile).toBeTruthy();
-      expect(
-        fs.readFileSync(path.join(exportsDir, pdfFile!)).subarray(0, 5).toString('ascii'),
-      ).toBe('%PDF-');
+      const pdfInfo = inspectPdfStructure(fs.readFileSync(path.join(exportsDir, pdfFile!)));
+      expect(pdfInfo.headerOk).toBe(true);
+      expect(pdfInfo.eofOk).toBe(true);
+      // Title Page + TOC + Chapter prose with CSS page breaks must span at least 3 pages
+      expect(pdfInfo.pageCount).toBeGreaterThanOrEqual(3);
+      expect(pdfInfo.mediaBoxes.length).toBeGreaterThanOrEqual(1);
+      // Verify 6x9in trim size (432 x 648 pts) survived CSS @page without CSP stripping
+      expect(Math.abs(pdfInfo.mediaBoxes[0]!.widthPts - 432)).toBeLessThan(3);
+      expect(Math.abs(pdfInfo.mediaBoxes[0]!.heightPts - 648)).toBeLessThan(3);
 
       // 7. Package & Backup: create SQLite backup + export Portable Archive (.ucs-archive.zip)
       await page.getByTestId('nav-package-settings-btn').click();

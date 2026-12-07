@@ -32,6 +32,13 @@ export function AssetsStudioView({
     text: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [ocrRequestId, setOcrRequestId] = useState<string | null>(null);
+  const [ocrResult, setOcrResult] = useState<{
+    assetName: string;
+    model: string;
+    markdown: string;
+  } | null>(null);
 
   const loadAssets = useCallback(async () => {
     try {
@@ -49,6 +56,12 @@ export function AssetsStudioView({
         }
       }
       setThumbnails(thumbs);
+      try {
+        const ai = await invokeCommand('ai.getStatus', {});
+        setAiEnabled(ai.config.enabled);
+      } catch {
+        setAiEnabled(false);
+      }
     } catch (err) {
       setStatusMsg({
         tone: 'danger',
@@ -83,6 +96,49 @@ export function AssetsStudioView({
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleOcrAsset = async (asset: AssetRecord) => {
+    const reqId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `ocr-${Date.now()}`;
+    setOcrRequestId(reqId);
+    setStatusMsg(null);
+    try {
+      const res = await invokeCommand('ai.ocrImage', {
+        projectId,
+        assetId: asset.id,
+        requestId: reqId,
+      });
+      setOcrResult({
+        assetName: asset.originalName,
+        model: res.model,
+        markdown: res.markdown,
+      });
+      setStatusMsg({
+        tone: 'success',
+        text: `Extracted text from "${asset.originalName}" (${res.model}).`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'OCR extraction failed or cancelled.',
+      });
+    } finally {
+      setOcrRequestId(null);
+    }
+  };
+
+  const handleCancelOcr = async () => {
+    if (!ocrRequestId) return;
+    try {
+      await invokeCommand('ai.cancelJob', { requestId: ocrRequestId });
+    } catch {
+      // ignore if already settled
+    } finally {
+      setOcrRequestId(null);
     }
   };
 
@@ -218,6 +274,40 @@ export function AssetsStudioView({
 
       {statusMsg ? <Banner tone={statusMsg.tone}>{statusMsg.text}</Banner> : null}
 
+      {ocrResult ? (
+        <div className="studio-card studio-stack" data-testid="asset-ocr-result-panel">
+          <div className="studio-row studio-row--between">
+            <strong>
+              OCR Result: {ocrResult.assetName} ({ocrResult.model})
+            </strong>
+            <div className="studio-row" style={{ gap: '6px' }}>
+              <Button
+                size="sm"
+                onClick={() => void navigator.clipboard?.writeText(ocrResult.markdown)}
+              >
+                Copy Markdown
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setOcrResult(null)}>
+                Dismiss
+              </Button>
+            </div>
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: '10px',
+              borderRadius: '6px',
+              border: '1px solid var(--ucs-color-border)',
+              background: 'var(--ucs-color-surface)',
+              whiteSpace: 'pre-wrap',
+              fontSize: '0.8rem',
+            }}
+          >
+            {ocrResult.markdown}
+          </pre>
+        </div>
+      ) : null}
+
       {auditReport ? (
         <Banner tone={auditReport.ok ? 'success' : 'danger'}>
           {auditReport.ok
@@ -274,6 +364,27 @@ export function AssetsStudioView({
                         {coverAssetId === asset.id ? 'Cover ✓' : 'Set as Cover'}
                       </Button>
                     ) : null}
+                    {aiEnabled && asset.mimeType.startsWith('image/') ? (
+                      ocrRequestId ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void handleCancelOcr()}
+                          data-testid="asset-ocr-cancel-btn"
+                        >
+                          Cancel OCR
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          disabled={busy || Boolean(ocrRequestId)}
+                          data-testid={`asset-ocr-${asset.id}`}
+                          onClick={() => void handleOcrAsset(asset)}
+                        >
+                          Extract Text (OCR)
+                        </Button>
+                      )
+                    ) : null}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -289,6 +400,28 @@ export function AssetsStudioView({
                     >
                       Remove
                     </Button>
+                  </div>
+                ) : aiEnabled && asset.mimeType.startsWith('image/') ? (
+                  <div className="studio-row" style={{ marginTop: '4px', gap: '6px' }}>
+                    {ocrRequestId ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void handleCancelOcr()}
+                        data-testid="asset-ocr-cancel-btn"
+                      >
+                        Cancel OCR
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        disabled={busy || Boolean(ocrRequestId)}
+                        data-testid={`asset-ocr-${asset.id}`}
+                        onClick={() => void handleOcrAsset(asset)}
+                      >
+                        Extract Text (OCR)
+                      </Button>
+                    )}
                   </div>
                 ) : null}
               </div>

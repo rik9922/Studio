@@ -348,7 +348,7 @@ function framesOverlap(a: CompositionFrame, b: CompositionFrame): boolean {
   return a.xMm < bx2 && ax2 > b.xMm && a.yMm < by2 && ay2 > b.yMm;
 }
 
-function estimateTextCapacityChars(frame: CompositionFrame): number {
+export function estimateTextCapacityChars(frame: CompositionFrame): number {
   const fontPt = frame.fontSizePt > 0 ? frame.fontSizePt : 11;
   // Approximate conversion: 1 pt = 0.3528 mm; avg char width ~0.55 em; line height ~1.35 em
   const charWidthMm = Math.max(1.2, fontPt * 0.3528 * 0.55);
@@ -360,6 +360,100 @@ function estimateTextCapacityChars(frame: CompositionFrame): number {
   return charsPerLine * lines;
 }
 
+export interface LinkedTextFlowResult {
+  displayedTextByFrameId: Map<string, string>;
+  overflowingFrameIds: Set<string>;
+  incomingLinkFromId: Map<string, string>;
+}
+
+/**
+ * Computes text distribution across linked composition text frames (`linkedNextFrameId`),
+ * flowing excess text from predecessor frames into successors without altering underlying model data.
+ */
+export function computeLinkedTextFlows(pages: readonly CompositionPage[]): LinkedTextFlowResult {
+  const allFrames = new Map<string, CompositionFrame>();
+  const incomingLinkFromId = new Map<string, string>();
+  for (const page of pages) {
+    for (const frame of page.frames) {
+      allFrames.set(frame.id, frame);
+    }
+  }
+  for (const frame of allFrames.values()) {
+    if (
+      (frame.frameType === 'text' || frame.frameType === 'caption') &&
+      frame.linkedNextFrameId &&
+      allFrames.has(frame.linkedNextFrameId) &&
+      frame.linkedNextFrameId !== frame.id
+    ) {
+      incomingLinkFromId.set(frame.linkedNextFrameId, frame.id);
+    }
+  }
+
+  const displayedTextByFrameId = new Map<string, string>();
+  const overflowingFrameIds = new Set<string>();
+  const visited = new Set<string>();
+
+  for (const frame of allFrames.values()) {
+    if (frame.frameType !== 'text' && frame.frameType !== 'caption') continue;
+    // Start only from head frames of a chain (or standalone frames)
+    if (incomingLinkFromId.has(frame.id) || visited.has(frame.id)) continue;
+
+    let remainingText = frame.textContent ?? '';
+    let current: CompositionFrame | undefined = frame;
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      const nextId: string | null = current.linkedNextFrameId ?? null;
+      const nextFrame: CompositionFrame | undefined =
+        nextId && nextId !== current.id ? allFrames.get(nextId) : undefined;
+      const cap = estimateTextCapacityChars(current);
+
+      if (!nextFrame) {
+        displayedTextByFrameId.set(current.id, remainingText);
+        if (remainingText.length > cap) {
+          overflowingFrameIds.add(current.id);
+        }
+        break;
+      }
+
+      if (remainingText.length <= cap) {
+        displayedTextByFrameId.set(current.id, remainingText);
+        remainingText = '';
+      } else {
+        // Split cleanly near a whitespace boundary where available
+        let splitAt = cap;
+        const lastSpace = remainingText.lastIndexOf(' ', cap);
+        if (lastSpace > cap * 0.55) {
+          splitAt = lastSpace + 1;
+        }
+        displayedTextByFrameId.set(current.id, remainingText.slice(0, splitAt));
+        remainingText = remainingText.slice(splitAt).trimStart();
+      }
+
+      // If successor already had its own text when linked, append it once
+      if (nextFrame.textContent && nextFrame.textContent.trim().length > 0 && !remainingText) {
+        remainingText = nextFrame.textContent;
+      }
+      current = nextFrame;
+    }
+  }
+
+  // Fallback for any disconnected/cyclic frames
+  for (const frame of allFrames.values()) {
+    if (
+      (frame.frameType === 'text' || frame.frameType === 'caption') &&
+      !displayedTextByFrameId.has(frame.id)
+    ) {
+      const txt = frame.textContent ?? '';
+      displayedTextByFrameId.set(frame.id, txt);
+      if (txt.length > estimateTextCapacityChars(frame)) {
+        overflowingFrameIds.add(frame.id);
+      }
+    }
+  }
+
+  return { displayedTextByFrameId, overflowingFrameIds, incomingLinkFromId };
+}
+
 export function evaluateCompositionPreflight(
   pages: readonly CompositionPage[],
   validAssetIds: ReadonlySet<string>,
@@ -367,6 +461,7 @@ export function evaluateCompositionPreflight(
 ): CompositionPreflightReport {
   const issues: CompositionPreflightIssue[] = [];
   let frameCount = 0;
+  const flows = computeLinkedTextFlows(pages);
 
   for (const page of pages) {
     const visibleFrames = page.frames.filter((f) => f.visible);
@@ -383,9 +478,18 @@ export function evaluateCompositionPreflight(
     const safeTop = page.marginTopMm;
     const safeBottom = page.heightMm - page.marginBottomMm;
 
+    const isFullBleedPage = page.masterName === 'full-bleed';
+
     for (const frame of visibleFrames) {
       const fx2 = frame.xMm + frame.widthMm;
       const fy2 = frame.yMm + frame.heightMm;
+      const isFullBleedFrame =
+        isFullBleedPage ||
+        (frame.frameType === 'image' &&
+          frame.xMm <= 0 &&
+          frame.yMm <= 0 &&
+          fx2 >= page.widthMm &&
+          fy2 >= page.heightMm);
 
       if (frame.xMm < minX || frame.yMm < minY || fx2 > maxX || fy2 > maxY) {
         issues.push({
@@ -398,6 +502,7 @@ export function evaluateCompositionPreflight(
         });
       } else if (
         frame.frameType !== 'shape' &&
+        !isFullBleedFrame &&
         (frame.xMm < safeLeft - 0.1 ||
           frame.yMm < safeTop - 0.1 ||
           fx2 > safeRight + 0.1 ||
@@ -426,16 +531,17 @@ export function evaluateCompositionPreflight(
 
       if (
         (frame.frameType === 'text' || frame.frameType === 'caption') &&
-        frame.textContent &&
-        frame.textContent.length > estimateTextCapacityChars(frame)
+        flows.overflowingFrameIds.has(frame.id)
       ) {
+        const overflowLen = (flows.displayedTextByFrameId.get(frame.id) ?? frame.textContent ?? '')
+          .length;
         issues.push({
           severity: 'warning',
           code: 'TEXT_OVERFLOW',
           pageId: page.id,
           pageNumber: page.pageNumber,
           frameId: frame.id,
-          message: `Page ${page.pageNumber}: ${frame.frameType} frame text (${frame.textContent.length} chars) may overflow its frame box.`,
+          message: `Page ${page.pageNumber}: ${frame.frameType} frame text (${overflowLen} chars) overflows its frame box${frame.linkedNextFrameId ? '' : ' (link a next frame or resize)'}.`,
         });
       }
     }

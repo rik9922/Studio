@@ -2,8 +2,6 @@ import React, { useEffect } from 'react';
 import {
   applyAccessibilityToDocument,
   applyThemeToDocument,
-  Banner,
-  Button,
   writeCachedAccessibility,
   writeCachedTheme,
 } from '@ucs/design-system';
@@ -22,11 +20,8 @@ export function App(): React.ReactElement {
   const preferences = useStudioStore((s) => s.preferences);
   const layout = useStudioStore((s) => s.layout);
   const activeProject = useStudioStore((s) => s.activeProject);
-  const bannerError = useStudioStore((s) => s.bannerError);
-  const bannerInfo = useStudioStore((s) => s.bannerInfo);
   const tourOpen = useStudioStore((s) => s.tourOpen);
   const bootstrap = useStudioStore((s) => s.bootstrap);
-  const clearMessages = useStudioStore((s) => s.clearMessages);
   const setCommandPaletteOpen = useStudioStore((s) => s.setCommandPaletteOpen);
   const setNewProjectOpen = useStudioStore((s) => s.setNewProjectOpen);
   const setView = useStudioStore((s) => s.setView);
@@ -177,36 +172,6 @@ export function App(): React.ReactElement {
 
   return (
     <div className="studio-shell">
-      {bannerError ? (
-        <div className="studio-banner-wrap">
-          <Banner
-            tone="danger"
-            action={
-              <Button size="sm" variant="ghost" onClick={clearMessages}>
-                Dismiss
-              </Button>
-            }
-          >
-            {bannerError}
-          </Banner>
-        </div>
-      ) : null}
-
-      {bannerInfo ? (
-        <div className="studio-banner-wrap">
-          <Banner
-            tone="info"
-            action={
-              <Button size="sm" variant="ghost" onClick={clearMessages}>
-                Dismiss
-              </Button>
-            }
-          >
-            {bannerInfo}
-          </Banner>
-        </div>
-      ) : null}
-
       {view === 'welcome' ? <WelcomeView /> : null}
       {view === 'home' ? <HomeView /> : null}
       {view === 'workspace' ? <WorkspaceView /> : null}

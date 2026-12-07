@@ -159,6 +159,12 @@ export class CommandDispatcher {
         return this.service.pickSavePath(payload as CommandPayloadMap['workspace.pickSavePath']);
       case 'workspace.runEnvironmentCheck':
         return this.service.runEnvironmentCheck();
+      case 'workspace.getWritingRituals':
+        return this.service.getWritingRituals();
+      case 'workspace.updateWritingRituals':
+        return this.service.updateWritingRituals(
+          payload as CommandPayloadMap['workspace.updateWritingRituals'],
+        );
       case 'project.create':
         return this.service.createProject(
           payload as CommandPayloadMap['project.create'],
@@ -212,6 +218,11 @@ export class CommandDispatcher {
       case 'document.rename':
         return this.service.renameDocument(
           payload as CommandPayloadMap['document.rename'],
+          correlationId,
+        );
+      case 'document.reorder':
+        return this.service.reorderDocuments(
+          payload as CommandPayloadMap['document.reorder'],
           correlationId,
         );
       case 'document.delete':
@@ -445,6 +456,23 @@ export class CommandDispatcher {
         return this.service.runCitationPreflight(
           (payload as CommandPayloadMap['research.preflight']).projectId,
         );
+      case 'research.importText':
+        return this.service.importResearchText(
+          payload as CommandPayloadMap['research.importText'],
+          correlationId,
+        );
+      case 'codex.list':
+        return this.service.listCodexEntries(payload as CommandPayloadMap['codex.list']);
+      case 'codex.upsert':
+        return this.service.upsertCodexEntry(
+          payload as CommandPayloadMap['codex.upsert'],
+          correlationId,
+        );
+      case 'codex.delete':
+        return this.service.deleteCodexEntry(
+          payload as CommandPayloadMap['codex.delete'],
+          correlationId,
+        );
       case 'review.listThreads':
         return this.service.listReviewThreads(payload as CommandPayloadMap['review.listThreads']);
       case 'review.createThread':
@@ -544,6 +572,48 @@ export class CommandDispatcher {
           payload as CommandPayloadMap['preview3d.saveMockup'],
           correlationId,
         );
+      case 'preview3d.saveVideo':
+        return this.service.savePreview3DVideo(
+          payload as CommandPayloadMap['preview3d.saveVideo'],
+          correlationId,
+        );
+      case 'ai.getStatus':
+        return this.service.getAiStatus();
+      case 'ai.updateConfig':
+        return this.service.updateAiConfig(
+          payload as CommandPayloadMap['ai.updateConfig'],
+          correlationId,
+        );
+      case 'ai.setApiKey':
+        return this.service.setAiApiKey(
+          payload as CommandPayloadMap['ai.setApiKey'],
+          correlationId,
+        );
+      case 'ai.deleteApiKey':
+        return this.service.deleteAiApiKey(
+          payload as CommandPayloadMap['ai.deleteApiKey'],
+          correlationId,
+        );
+      case 'ai.suggestRewrite':
+        return this.service.suggestAiRewrite(
+          payload as CommandPayloadMap['ai.suggestRewrite'],
+          correlationId,
+        );
+      case 'ai.transcribeAudio':
+        return this.service.transcribeAiAudio(payload as CommandPayloadMap['ai.transcribeAudio']);
+      case 'ai.captureUrl':
+        return this.service.captureAiUrl(
+          payload as CommandPayloadMap['ai.captureUrl'],
+          correlationId,
+        );
+      case 'ai.ocrImage':
+        return this.service.ocrAiImage(payload as CommandPayloadMap['ai.ocrImage']);
+      case 'ai.rerankResearch':
+        return this.service.rerankAiResearch(payload as CommandPayloadMap['ai.rerankResearch']);
+      case 'ai.embedResearch':
+        return this.service.embedAiResearch(payload as CommandPayloadMap['ai.embedResearch']);
+      case 'ai.cancelJob':
+        return this.service.cancelAiJob(payload as CommandPayloadMap['ai.cancelJob']);
       case 'diagnostics.getSummary':
         return this.service.getDiagnosticsSummary();
     }

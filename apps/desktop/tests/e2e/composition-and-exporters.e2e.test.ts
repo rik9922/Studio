@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { inspectPdfStructure } from '@ucs/project-format';
 import { _electron as electron } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -61,14 +62,41 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
       await editor.waitFor({ state: 'visible' });
       await editor.click();
       await page.keyboard.type('Opening text for HTML, Markdown, and DOCX publishing.');
-      await page.getByTestId('toolbar-save-revision-btn').click();
+      await page.getByTestId('toolbar-overflow-btn').click();
+      await page.getByTestId('overflow-save-revision-btn').click();
       await page.waitForSelector('[data-testid="inspector-revisions-list"]');
 
-      // 3. Open Composition Studio -> create page -> add text frame -> save layout -> preflight
+      // 3. Open Composition Studio -> unified Right Inspector stays active (zero duplicate sidebars) & user toggle hides/restores it
+      expect(await page.getByTestId('right-inspector').isVisible()).toBe(true);
       await page.getByTestId('nav-composition-btn').click();
       await page.waitForSelector('[data-testid="composition-studio-view"]');
+      expect(await page.getByTestId('right-inspector').isVisible()).toBe(true);
+      await page.waitForSelector('[data-testid="comp-unified-inspector"]');
+      await page.getByTestId('toggle-right-panel-btn').click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="right-inspector"]'));
+      await page.getByTestId('toggle-right-panel-btn').click();
+      await page.waitForSelector('[data-testid="right-inspector"]');
+      await page.waitForSelector('[data-testid="comp-unified-inspector"]');
+
       await page.getByTestId('comp-create-page-btn').click();
       await page.waitForSelector('[data-testid="comp-canvas-sheet"]');
+
+      // Verify zero horizontal grid overflow & overflow:auto panning viewport
+      const compLayoutMetrics = await page.evaluate(() => {
+        const vp = document.querySelector(
+          '[data-testid="comp-pasteboard-viewport"]',
+        ) as HTMLElement | null;
+        const grid = vp?.parentElement as HTMLElement | null;
+        const topbar = document.querySelector('.studio-topbar') as HTMLElement | null;
+        return {
+          vpOverflow: vp ? getComputedStyle(vp).overflow : '',
+          gridOverflowX: grid ? grid.scrollWidth > grid.clientWidth + 2 : true,
+          topbarOverflowX: topbar ? topbar.scrollWidth > topbar.clientWidth + 1 : true,
+        };
+      });
+      expect(compLayoutMetrics.vpOverflow).toBe('auto');
+      expect(compLayoutMetrics.gridOverflowX).toBe(false);
+      expect(compLayoutMetrics.topbarOverflowX).toBe(false);
 
       await page.getByTestId('comp-add-text-btn').click();
       await page.waitForSelector('[data-testid="comp-frame-0"]');
@@ -91,13 +119,26 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
 
       await page.getByTestId('comp-zoom-in-btn').click();
       expect(await page.getByTestId('comp-zoom-readout').textContent()).toBe('115%');
-      const wheelDefaultPrevented = await page.evaluate(() => {
+      // Plain wheel must NOT hijack zoom (lets viewport pan); Ctrl/Cmd+Wheel must zoom
+      const wheelCheck = await page.evaluate(() => {
         const vp = document.querySelector('[data-testid="comp-pasteboard-viewport"]');
-        if (!vp) return false;
-        const evt = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
-        return !vp.dispatchEvent(evt);
+        if (!vp) return { plainPrevented: true, ctrlPrevented: false };
+        const plainEvt = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+        const plainPrevented = !vp.dispatchEvent(plainEvt);
+        const ctrlEvt = new WheelEvent('wheel', {
+          deltaY: -100,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        const ctrlPrevented = !vp.dispatchEvent(ctrlEvt);
+        return { plainPrevented, ctrlPrevented };
       });
-      expect(wheelDefaultPrevented).toBe(true);
+      expect(wheelCheck.plainPrevented).toBe(false);
+      expect(wheelCheck.ctrlPrevented).toBe(true);
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="comp-zoom-readout"]')?.textContent === '130%',
+      );
       await page.getByTestId('comp-reset-view-btn').click();
       expect(await page.getByTestId('comp-zoom-readout').textContent()).toBe('100%');
 
@@ -137,6 +178,30 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
         'Geometry Valid',
       );
 
+      // Add a second composition page so Composed PDF export verifies multi-page CSS page-break retention
+      await page.getByTestId('comp-create-page-btn').click();
+      await page.waitForFunction(() => {
+        const select = document.querySelector(
+          '[data-testid="comp-page-select"]',
+        ) as HTMLSelectElement | null;
+        return (select?.options.length ?? 0) === 2;
+      });
+
+      // P2: Verify 1:1 Editable Facing Spreads
+      await page.locator('[data-testid="comp-page-select"]').selectOption({ index: 0 });
+      await page.getByTestId('comp-spread-toggle').check();
+      await page.waitForSelector('[data-testid="comp-facing-sheet"]');
+      const facingWidthCheck = await page.evaluate(() => {
+        const primary = document.querySelector('[data-testid="comp-canvas-sheet"]') as HTMLElement;
+        const facing = document.querySelector('[data-testid="comp-facing-sheet"]') as HTMLElement;
+        return {
+          primaryW: Math.round(primary?.getBoundingClientRect().width ?? 0),
+          facingW: Math.round(facing?.getBoundingClientRect().width ?? 0),
+        };
+      });
+      expect(facingWidthCheck.facingW).toBe(facingWidthCheck.primaryW);
+      await page.getByTestId('comp-spread-toggle').uncheck();
+
       await page.getByTestId('comp-export-pdf-btn').click();
       await page.waitForFunction(() =>
         (document.querySelector('[data-testid="comp-status-banner"]')?.textContent ?? '').includes(
@@ -144,9 +209,32 @@ describe('Wave B E2E: Composition Studio & HTML/Markdown/DOCX Exporters (Real El
         ),
       );
 
-      // 4. Open Publish & Preview -> create & delete edition profile -> export HTML, Markdown, DOCX
+      const compExportsDir = path.join(
+        userDataDir,
+        'Projects',
+        'Composed-Edition-Volume',
+        'exports',
+      );
+      const compPdfName = fs
+        .readdirSync(compExportsDir)
+        .find((f) => f.includes('composed') && f.endsWith('.pdf'));
+      expect(compPdfName).toBeTruthy();
+      const compPdfInfo = inspectPdfStructure(
+        fs.readFileSync(path.join(compExportsDir, compPdfName!)),
+      );
+      expect(compPdfInfo.headerOk).toBe(true);
+      expect(compPdfInfo.eofOk).toBe(true);
+      expect(compPdfInfo.pageCount).toBe(2);
+      expect(compPdfInfo.mediaBoxes.length).toBeGreaterThanOrEqual(1);
+
+      // 4. Open Publish & Preview -> Vellum sidebar + permanent live preview + 2-page spread -> create/delete edition profile -> export HTML, Markdown, DOCX
       await page.getByTestId('nav-publish-btn').click();
       await page.waitForSelector('[data-testid="publish-studio-view"]');
+      await page.waitForSelector('[data-testid="publish-sidebar"]');
+      await page.waitForSelector('[data-testid="page-preview-panel"]');
+      await page.getByTestId('publish-spread-toggle').click();
+      await page.waitForSelector('[data-testid="publish-spread-view"]');
+      await page.getByTestId('publish-spread-toggle').click();
 
       await page.getByTestId('publish-create-profile-btn').click();
       await page.waitForFunction(() => {

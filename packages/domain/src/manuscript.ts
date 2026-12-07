@@ -277,3 +277,196 @@ export const DEFAULT_EDITION_CONFIG: EditionProfileConfig = {
   dropCaps: true,
   sceneBreakOrnament: 'asterism',
 };
+
+export interface WritingStreakSummary {
+  todayWords: number;
+  streakDays: number;
+  last7Days: Array<{ date: string; wordsWritten: number; metGoal: boolean }>;
+}
+
+export function computeWritingStreak(
+  history: ReadonlyArray<{ date: string; wordsWritten: number }>,
+  dailyGoalWords: number,
+  todayDateStr: string = new Date().toISOString().slice(0, 10),
+): WritingStreakSummary {
+  const byDate = new Map<string, number>();
+  for (const item of history) {
+    byDate.set(item.date, (byDate.get(item.date) ?? 0) + item.wordsWritten);
+  }
+
+  const todayMs = Date.parse(`${todayDateStr}T00:00:00Z`);
+  const dayMs = 86_400_000;
+  const formatDay = (offsetDays: number) =>
+    new Date(todayMs - offsetDays * dayMs).toISOString().slice(0, 10);
+
+  const last7Days: Array<{ date: string; wordsWritten: number; metGoal: boolean }> = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = formatDay(i);
+    const w = byDate.get(d) ?? 0;
+    last7Days.push({ date: d, wordsWritten: w, metGoal: w >= dailyGoalWords });
+  }
+
+  const todayWords = byDate.get(todayDateStr) ?? 0;
+  let streakDays = 0;
+  // Count consecutive active writing days (> 0 words) ending today (or yesterday if today hasn't started yet)
+  let offset = todayWords > 0 ? 0 : 1;
+  while (offset < 90) {
+    const d = formatDay(offset);
+    if ((byDate.get(d) ?? 0) > 0) {
+      streakDays += 1;
+      offset += 1;
+    } else {
+      break;
+    }
+  }
+
+  return { todayWords, streakDays, last7Days };
+}
+
+/**
+ * Removes unaccepted Suggesting Mode insertions and restores unaccepted deletions as plain prose,
+ * also stripping comment anchor highlights so exports/previews reflect only committed manuscript text.
+ */
+export function stripUnacceptedSuggestions(doc: ManuscriptDocument): ManuscriptDocument {
+  const cleanNodes = (nodes: ManuscriptNode[]): ManuscriptNode[] => {
+    const out: ManuscriptNode[] = [];
+    for (const node of nodes) {
+      if (node.type === 'text') {
+        const marks = node.marks ?? [];
+        if (marks.some((m) => m.type === 'suggestionInsert')) {
+          continue;
+        }
+        const remainingMarks = marks.filter(
+          (m) => m.type !== 'suggestionDelete' && m.type !== 'commentAnchor',
+        );
+        out.push({
+          ...node,
+          ...(remainingMarks.length > 0 ? { marks: remainingMarks } : {}),
+        });
+        if (remainingMarks.length === 0 && 'marks' in out[out.length - 1]!) {
+          delete out[out.length - 1]!.marks;
+        }
+      } else if (node.content) {
+        out.push({
+          ...node,
+          content: cleanNodes(node.content),
+        });
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  };
+
+  return {
+    ...doc,
+    content: cleanNodes(doc.content),
+  };
+}
+
+/**
+ * Commits or discards inline Suggesting Mode marks (`suggestionInsert` / `suggestionDelete`)
+ * matching `suggestionId` inside a canonical ManuscriptDocument.
+ */
+export function resolveInlineSuggestionMarksInDoc(
+  doc: ManuscriptDocument,
+  suggestionId: string,
+  action: 'accept' | 'reject' | 'withdraw',
+): { updatedDoc: ManuscriptDocument; matched: boolean } {
+  let matched = false;
+  const walk = (nodes: ManuscriptNode[]): ManuscriptNode[] => {
+    const out: ManuscriptNode[] = [];
+    for (const node of nodes) {
+      if (node.type === 'text') {
+        const marks = node.marks ?? [];
+        const hasInsert = marks.some(
+          (m) => m.type === 'suggestionInsert' && m.suggestionId === suggestionId,
+        );
+        const hasDelete = marks.some(
+          (m) => m.type === 'suggestionDelete' && m.suggestionId === suggestionId,
+        );
+        if (hasInsert || hasDelete) {
+          matched = true;
+          if (action === 'accept') {
+            if (hasDelete) continue;
+          } else if (hasInsert) {
+            continue;
+          }
+          const filteredMarks = marks.filter(
+            (m) =>
+              !(
+                (m.type === 'suggestionInsert' || m.type === 'suggestionDelete') &&
+                m.suggestionId === suggestionId
+              ),
+          );
+          const nextNode: ManuscriptNode = {
+            type: 'text',
+            text: node.text ?? '',
+          };
+          if (filteredMarks.length > 0) {
+            nextNode.marks = filteredMarks;
+          }
+          out.push(nextNode);
+        } else {
+          out.push(node);
+        }
+      } else if (node.content) {
+        out.push({ ...node, content: walk(node.content) });
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  };
+
+  const nextContent = walk(doc.content);
+  return {
+    updatedDoc: matched ? { ...doc, content: nextContent } : doc,
+    matched,
+  };
+}
+
+export interface InlineTrackedSuggestion {
+  suggestionId: string;
+  authorName: string;
+  deletedText: string;
+  insertedText: string;
+}
+
+/**
+ * Extracts inline ProseMirror Suggesting Mode tracked changes grouped by `suggestionId`.
+ */
+export function extractInlineSuggestions(doc: ManuscriptDocument): InlineTrackedSuggestion[] {
+  const byId = new Map<string, InlineTrackedSuggestion>();
+  const ensure = (id: string, authorName?: string): InlineTrackedSuggestion => {
+    let entry = byId.get(id);
+    if (!entry) {
+      entry = {
+        suggestionId: id,
+        authorName: authorName?.trim() || 'Author',
+        deletedText: '',
+        insertedText: '',
+      };
+      byId.set(id, entry);
+    }
+    return entry;
+  };
+
+  const walk = (nodes: ManuscriptNode[] | undefined) => {
+    if (!nodes) return;
+    for (const node of nodes) {
+      if (node.type === 'text' && node.text) {
+        for (const mark of node.marks ?? []) {
+          if (mark.type === 'suggestionDelete') {
+            ensure(mark.suggestionId, mark.authorName).deletedText += node.text;
+          } else if (mark.type === 'suggestionInsert') {
+            ensure(mark.suggestionId, mark.authorName).insertedText += node.text;
+          }
+        }
+      }
+      if (node.content) walk(node.content);
+    }
+  };
+  walk(doc.content);
+  return Array.from(byId.values());
+}

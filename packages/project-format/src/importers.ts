@@ -622,6 +622,10 @@ export function parseDocxToManuscript(
     }
 
     if (inlineNodes.length === 0) {
+      if (imageRelIds.length === 0 && /<w:pBdr\b/.test(pXml)) {
+        flushList();
+        content.push({ type: 'horizontalRule' });
+      }
       continue;
     }
 

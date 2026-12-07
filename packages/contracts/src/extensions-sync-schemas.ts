@@ -195,3 +195,11 @@ export const Preview3DSaveMockupPayloadSchema = z
     outputPath: z.string().trim().min(1).max(1024).optional(),
   })
   .strict();
+
+export const Preview3DSaveVideoPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    videoDataUrl: z.string().min(24).max(32_000_000),
+    outputPath: z.string().trim().min(1).max(1024).optional(),
+  })
+  .strict();

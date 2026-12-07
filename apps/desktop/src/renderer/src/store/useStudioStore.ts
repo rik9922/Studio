@@ -7,6 +7,7 @@ import type {
   SaveState,
   WorkspaceLayout,
   WorkspacePreferences,
+  WritingRitualsState,
 } from '@ucs/contracts';
 import { invokeCommand } from '../ipc-client.js';
 
@@ -39,6 +40,8 @@ interface StudioStoreState {
   commandPaletteOpen: boolean;
   newProjectOpen: boolean;
   tourOpen: boolean;
+  writingRituals: WritingRitualsState | null;
+  sessionWordDelta: number;
 
   bootstrap: () => Promise<void>;
   refreshRecents: () => Promise<void>;
@@ -61,12 +64,24 @@ interface StudioStoreState {
   createDocument: (input: Omit<CommandPayloadMap['document.create'], 'projectId'>) => Promise<void>;
   renameDocument: (
     documentId: string,
-    title: string,
+    title?: string,
     language?: string,
     wordGoal?: number,
+    extra?: {
+      documentType?: 'manuscript' | 'chapter' | 'notes' | 'frontmatter' | 'backmatter';
+      status?: 'draft' | 'revise' | 'final';
+      synopsis?: string;
+      sortOrder?: number;
+    },
   ) => Promise<void>;
   updateDocumentGoal: (documentId: string, wordGoal: number) => Promise<void>;
   deleteDocument: (documentId: string) => Promise<void>;
+  reorderDocuments: (orderedDocumentIds: string[]) => Promise<void>;
+  loadWritingRituals: () => Promise<void>;
+  updateWritingRituals: (
+    patch: CommandPayloadMap['workspace.updateWritingRituals'],
+  ) => Promise<void>;
+  addSessionWords: (delta: number) => void;
   createSection: (
     documentId: string,
     title: string,
@@ -151,11 +166,14 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   commandPaletteOpen: false,
   newProjectOpen: false,
   tourOpen: false,
+  writingRituals: null,
+  sessionWordDelta: 0,
 
   async bootstrap() {
     set({ loading: true, bannerError: null });
     try {
       const state = await invokeCommand('workspace.getState', {});
+      const rituals = await invokeCommand('workspace.getWritingRituals', {}).catch(() => null);
       set({
         initialized: true,
         loading: false,
@@ -163,6 +181,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         layout: state.layout,
         recents: state.recents,
         environmentCheck: state.environmentCheck,
+        writingRituals: rituals,
         view: state.preferences.setupComplete ? 'home' : 'welcome',
       });
     } catch (err) {
@@ -583,7 +602,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     }
   },
 
-  async renameDocument(documentId, title, language, wordGoal) {
+  async renameDocument(documentId, title, language, wordGoal, extra) {
     const active = get().activeProject;
     if (!active) return;
     set({ saveState: 'Saving', bannerError: null });
@@ -591,9 +610,13 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       await invokeCommand('document.rename', {
         projectId: active.manifest.projectId,
         documentId,
-        title,
+        ...(title !== undefined ? { title } : {}),
         ...(language ? { language } : {}),
         ...(typeof wordGoal === 'number' ? { wordGoal } : {}),
+        ...(extra?.documentType ? { documentType: extra.documentType } : {}),
+        ...(extra?.status ? { status: extra.status } : {}),
+        ...(extra?.synopsis !== undefined ? { synopsis: extra.synopsis } : {}),
+        ...(typeof extra?.sortOrder === 'number' ? { sortOrder: extra.sortOrder } : {}),
       });
       const docs = await invokeCommand('document.list', {
         projectId: active.manifest.projectId,
@@ -663,6 +686,48 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     } catch (err) {
       set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
     }
+  },
+
+  async reorderDocuments(orderedDocumentIds) {
+    const active = get().activeProject;
+    if (!active || active.readOnly) return;
+    set({ saveState: 'Saving', bannerError: null });
+    try {
+      const docs = await invokeCommand('document.reorder', {
+        projectId: active.manifest.projectId,
+        orderedDocumentIds,
+      });
+      set({
+        activeProject: { ...active, documents: docs },
+        saveState: 'Saved',
+      });
+    } catch (err) {
+      set({ saveState: 'Save failed', bannerError: getErrorMessage(err) });
+    }
+  },
+
+  async loadWritingRituals() {
+    try {
+      const rituals = await invokeCommand('workspace.getWritingRituals', {});
+      set({ writingRituals: rituals });
+    } catch {
+      // non-fatal
+    }
+  },
+
+  async updateWritingRituals(patch) {
+    try {
+      const updated = await invokeCommand('workspace.updateWritingRituals', patch);
+      set({ writingRituals: updated });
+    } catch {
+      // non-fatal
+    }
+  },
+
+  addSessionWords(delta) {
+    if (delta <= 0) return;
+    set((s) => ({ sessionWordDelta: s.sessionWordDelta + delta }));
+    void get().updateWritingRituals({ addWordsDelta: delta });
   },
 
   async createSection(documentId, title, kind) {

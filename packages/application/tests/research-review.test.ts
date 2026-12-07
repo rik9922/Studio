@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { APP_VERSION, PROJECT_DB_SCHEMA_VERSION, type ManuscriptDocument } from '@ucs/contracts';
-import type { DirectoryPickerPort } from '@ucs/domain';
+import {
+  analyzeProseDiagnostics,
+  computeLinkedTextFlows,
+  detectCodexMentions,
+  extractInlineSuggestions,
+  resolveInlineSuggestionMarksInDoc,
+  stripUnacceptedSuggestions,
+  type DirectoryPickerPort,
+} from '@ucs/domain';
 import {
   LocalRedactedLogger,
   SqliteProjectDatabaseFactory,
@@ -393,6 +401,211 @@ describe('M8 Research Studio & Editorial Review Workflows', () => {
         title: 'Post-Migration Source',
       });
       expect(src.id).toBeTruthy();
+    } finally {
+      await service.closeAllProjects();
+      workspaceRepo.close();
+    }
+  });
+
+  it('strips unaccepted inline suggestions from exports, imports BibTeX/RIS/DOI, runs offline prose diagnostics & codex, and threads composition frames', async () => {
+    const { workspaceDir, service, workspaceRepo, invoke } = createHarness();
+    try {
+      const created = await invoke<{
+        manifest: { projectId: string };
+        documents: Array<{ id: string }>;
+      }>('project.create', {
+        title: 'P2 Verification Book',
+        projectType: 'book',
+        parentDirectory: workspaceDir,
+      });
+      const projectId = created.manifest.projectId;
+      const docId = created.documents[0]!.id;
+
+      // Inline suggestion marks: originalText preserved when unaccepted; inserted text NEVER leaks into exports!
+      const docWithInlineSug: ManuscriptDocument = {
+        schemaVersion: 1,
+        type: 'doc',
+        content: [
+          {
+            type: 'heading',
+            attrs: { level: 1 },
+            content: [{ type: 'text', text: 'Chapter One' }],
+          },
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Elena Vance walked across the ' },
+              {
+                type: 'text',
+                text: 'misty ',
+                marks: [
+                  { type: 'suggestionDelete', suggestionId: 'sug-p2-1', authorName: 'Editor' },
+                ],
+              },
+              {
+                type: 'text',
+                text: 'sunlit ',
+                marks: [
+                  { type: 'suggestionInsert', suggestionId: 'sug-p2-1', authorName: 'Editor' },
+                ],
+              },
+              {
+                type: 'text',
+                text: 'bridge. She felt it was built by ancient guilds.',
+              },
+            ],
+          },
+        ],
+      };
+
+      const stripped = stripUnacceptedSuggestions(docWithInlineSug);
+      const strippedPlain = JSON.stringify(stripped);
+      expect(strippedPlain).toContain('misty');
+      expect(strippedPlain).not.toContain('sunlit');
+
+      await invoke('document.saveContent', {
+        projectId,
+        documentId: docId,
+        document: docWithInlineSug,
+        createRevision: true,
+        revisionSource: 'manual',
+      });
+
+      const editions = await invoke<Array<{ id: string }>>('edition.list', { projectId });
+      const mdJob = await invoke<{ outputPath: string }>('publish.exportMarkdown', {
+        projectId,
+        documentId: docId,
+        editionProfileId: editions[0]!.id,
+      });
+      const exportedMd = fs.readFileSync(mdJob.outputPath, 'utf8');
+      expect(exportedMd).toContain('misty bridge');
+      expect(exportedMd).not.toContain('sunlit');
+
+      // Extract & accept inline suggestion
+      const extracted = extractInlineSuggestions(docWithInlineSug);
+      expect(extracted).toHaveLength(1);
+      expect(extracted[0]!.deletedText).toBe('misty ');
+      expect(extracted[0]!.insertedText).toBe('sunlit ');
+      const accepted = resolveInlineSuggestionMarksInDoc(docWithInlineSug, 'sug-p2-1', 'accept');
+      expect(accepted.matched).toBe(true);
+      expect(JSON.stringify(accepted.updatedDoc)).toContain('sunlit');
+      expect(JSON.stringify(accepted.updatedDoc)).not.toContain('misty');
+
+      // Offline Prose Diagnostics
+      const diag = analyzeProseDiagnostics(docWithInlineSug);
+      expect(diag.wordCount).toBeGreaterThan(8);
+      expect(diag.passiveVoiceHits.length).toBeGreaterThanOrEqual(1);
+      expect(diag.filterWordHits.length).toBeGreaterThanOrEqual(1);
+
+      // BibTeX / RIS / DOI offline imports
+      const bibRes = await invoke<{ importedCount: number }>('research.importText', {
+        projectId,
+        format: 'bibtex',
+        rawText: `@book{bringhurst2004, title={The Elements of Typographic Style}, author={Robert Bringhurst}, publisher={Hartley & Marks}, year={2004}}`,
+      });
+      expect(bibRes.importedCount).toBe(1);
+      const risRes = await invoke<{ importedCount: number }>('research.importText', {
+        projectId,
+        format: 'ris',
+        rawText: `TY  - JOUR\nTI  - Paged Media Typography\nAU  - Ellen Lupton\nPY  - 2023\nDO  - 10.1000/typo2023\nER  -`,
+      });
+      expect(risRes.importedCount).toBe(1);
+      const doiRes = await invoke<{ importedCount: number; skippedDuplicates: number }>(
+        'research.importText',
+        {
+          projectId,
+          format: 'doi',
+          rawText: `10.1000/typo2023\nhttps://doi.org/10.5555/newpaper`,
+        },
+      );
+      expect(doiRes.importedCount).toBe(1);
+      expect(doiRes.skippedDuplicates).toBe(1);
+
+      // Project Codex CRUD + automatic prose mention detection
+      const codex = await invoke<{ id: string; name: string }>('codex.upsert', {
+        projectId,
+        kind: 'character',
+        name: 'Elena Vance',
+        aliases: ['Elena'],
+        summary: 'Lead cartographer.',
+        notes: '',
+      });
+      const codexList = await invoke<
+        Array<{
+          id: string;
+          projectId: string;
+          kind: 'character';
+          name: string;
+          aliases: string[];
+          summary: string;
+          notes: string;
+          createdAt: string;
+          updatedAt: string;
+        }>
+      >('codex.list', { projectId });
+      expect(codexList).toHaveLength(1);
+      const mentions = detectCodexMentions(docWithInlineSug, codexList);
+      expect(mentions[0]!.mentionCount).toBe(1);
+      const del = await invoke<{ deleted: boolean }>('codex.delete', {
+        projectId,
+        entryId: codex.id,
+      });
+      expect(del.deleted).toBe(true);
+
+      // Linked text-frame threading in Composition Studio
+      const p1 = await invoke<{ id: string; pageNumber: number; frames: Array<{ id: string }> }>(
+        'composition.createPage',
+        { projectId, masterName: 'standard' },
+      );
+      const p2 = await invoke<{ id: string; pageNumber: number; frames: Array<{ id: string }> }>(
+        'composition.createPage',
+        { projectId, masterName: 'standard' },
+      );
+      const longText = 'Word '.repeat(1400).trim();
+      const savedP2 = await invoke<{
+        id: string;
+        frames: Array<{ id: string }>;
+      }>('composition.saveFrames', {
+        projectId,
+        pageId: p2.id,
+        frames: [
+          {
+            frameType: 'text',
+            xMm: 22,
+            yMm: 20,
+            widthMm: 100,
+            heightMm: 180,
+            textContent: '',
+          },
+        ],
+      });
+      const targetFrameId = savedP2.frames[0]!.id;
+      const savedP1 = await invoke<{
+        id: string;
+        frames: Array<{ id: string; linkedNextFrameId: string | null }>;
+      }>('composition.saveFrames', {
+        projectId,
+        pageId: p1.id,
+        frames: [
+          {
+            frameType: 'text',
+            xMm: 22,
+            yMm: 20,
+            widthMm: 100,
+            heightMm: 50,
+            textContent: longText,
+            linkedNextFrameId: targetFrameId,
+          },
+        ],
+      });
+      expect(savedP1.frames[0]!.linkedNextFrameId).toBe(targetFrameId);
+      const allPages = await invoke<Array<Parameters<typeof computeLinkedTextFlows>[0][number]>>(
+        'composition.listPages',
+        { projectId },
+      );
+      const flows = computeLinkedTextFlows(allPages);
+      expect((flows.displayedTextByFrameId.get(targetFrameId) ?? '').length).toBeGreaterThan(20);
+      expect(flows.overflowingFrameIds.has(savedP1.frames[0]!.id)).toBe(false);
     } finally {
       await service.closeAllProjects();
       workspaceRepo.close();

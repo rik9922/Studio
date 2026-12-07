@@ -2,10 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  AiConnectorConfigSchema,
   StudioError,
   ThemePreferenceSchema,
   WorkspaceLayoutSchema,
   WorkspacePreferencesSchema,
+  WritingRitualsStateSchema,
+  type AiConnectorConfig,
   type ExtensionManifest,
   type ExtensionPermission,
   type InstalledExtensionRecord,
@@ -18,6 +21,7 @@ import {
   type ThemePreference,
   type WorkspaceLayout,
   type WorkspacePreferences,
+  type WritingRitualsState,
 } from '@ucs/contracts';
 import {
   createDefaultWorkspaceLayout,
@@ -144,7 +148,7 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
       this.writePref('defaultWorkspacePath', this.defaultWorkspacePath);
     }
     if (!existing['theme']) {
-      this.writePref('theme', 'light');
+      this.writePref('theme', 'dark');
     }
     if (!existing['setupComplete']) {
       this.writePref('setupComplete', 'false');
@@ -183,7 +187,7 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
   getPreferences(): WorkspacePreferences {
     const raw = this.readRawPreferences();
     const parsedTheme = ThemePreferenceSchema.safeParse(raw['theme']);
-    const theme: ThemePreference = parsedTheme.success ? parsedTheme.data : 'light';
+    const theme: ThemePreference = parsedTheme.success ? parsedTheme.data : 'dark';
     return WorkspacePreferencesSchema.parse({
       setupComplete: raw['setupComplete'] === 'true',
       tourCompleted: raw['tourCompleted'] === 'true',
@@ -244,6 +248,42 @@ export class SqliteWorkspaceRepository implements WorkspaceRepository {
     const defaults = createDefaultWorkspaceLayout();
     this.writePref('layoutJson', JSON.stringify(defaults));
     return defaults;
+  }
+
+  getWritingRituals(): WritingRitualsState {
+    const raw = this.readRawPreferences()['writingRitualsJson'];
+    if (!raw) {
+      return WritingRitualsStateSchema.parse({});
+    }
+    try {
+      return WritingRitualsStateSchema.parse(JSON.parse(raw));
+    } catch {
+      return WritingRitualsStateSchema.parse({});
+    }
+  }
+
+  saveWritingRituals(state: WritingRitualsState): WritingRitualsState {
+    const validated = WritingRitualsStateSchema.parse(state);
+    this.writePref('writingRitualsJson', JSON.stringify(validated));
+    return validated;
+  }
+
+  getAiConnectorConfig(): AiConnectorConfig {
+    const raw = this.readRawPreferences()['aiConnectorConfigJson'];
+    if (!raw) {
+      return AiConnectorConfigSchema.parse({});
+    }
+    try {
+      return AiConnectorConfigSchema.parse(JSON.parse(raw));
+    } catch {
+      return AiConnectorConfigSchema.parse({});
+    }
+  }
+
+  saveAiConnectorConfig(config: AiConnectorConfig): AiConnectorConfig {
+    const validated = AiConnectorConfigSchema.parse(config);
+    this.writePref('aiConnectorConfigJson', JSON.stringify(validated));
+    return validated;
   }
 
   private readProjectCardMeta(packagePath: string): {

@@ -1,5 +1,9 @@
 import type {
+  AiConnectorConfig,
+  AiProviderId,
   AssetRecord,
+  CodexEntry,
+  CodexEntryKind,
   CompositionFrameFontFamily,
   CompositionFrameImageFit,
   CompositionFrameTextAlign,
@@ -7,6 +11,7 @@ import type {
   CompositionMasterPage,
   CompositionPage,
   DiagnosticsSummary,
+  DocumentStatus,
   DocumentSummary,
   DocumentType,
   EditionProfile,
@@ -48,6 +53,7 @@ import type {
   SyncMode,
   WorkspaceLayout,
   WorkspacePreferences,
+  WritingRitualsState,
 } from '@ucs/contracts';
 
 export interface WorkspaceRepository {
@@ -56,6 +62,10 @@ export interface WorkspaceRepository {
   getLayout(): WorkspaceLayout;
   saveLayout(layout: WorkspaceLayout): WorkspaceLayout;
   resetLayout(): WorkspaceLayout;
+  getWritingRituals(): WritingRitualsState;
+  saveWritingRituals(state: WritingRitualsState): WritingRitualsState;
+  getAiConnectorConfig(): AiConnectorConfig;
+  saveAiConnectorConfig(config: AiConnectorConfig): AiConnectorConfig;
   listRecents(): RecentProjectEntry[];
   getRecentById(projectId: string): RecentProjectEntry | null;
   upsertRecent(entry: Omit<RecentProjectEntry, 'existsOnDisk'>): void;
@@ -134,10 +144,15 @@ export interface ProjectDatabaseHandle {
   updateDocument(input: {
     documentId: string;
     title?: string;
+    documentType?: DocumentType;
+    status?: DocumentStatus;
+    synopsis?: string;
+    sortOrder?: number;
     language?: string;
     wordGoal?: number;
     nowIso: string;
   }): DocumentSummary;
+  reorderDocuments(orderedDocumentIds: string[], nowIso: string): DocumentSummary[];
   deleteDocument(documentId: string): boolean;
   createSection(input: {
     id: string;
@@ -169,6 +184,8 @@ export interface ProjectDatabaseHandle {
     title: string;
     document: ManuscriptDocument;
     plainText: string;
+    wordCount?: number;
+    excerpt?: string;
     assetIds: string[];
     nowIso: string;
   }): { updatedAt: string };
@@ -414,12 +431,27 @@ export interface ProjectDatabaseHandle {
       opacity: number;
       rotationDeg: number;
       imageFit: CompositionFrameImageFit;
+      linkedNextFrameId: string | null;
     }>;
     nowIso: string;
   }): CompositionPage;
   listCustomCompositionMasters(): CompositionMasterPage[];
   saveCustomCompositionMaster(master: CompositionMasterPage): CompositionMasterPage;
   deleteCustomCompositionMaster(masterId: string): boolean;
+
+  // Stage P2: Project Codex
+  listCodexEntries(kind?: CodexEntryKind): CodexEntry[];
+  upsertCodexEntry(input: {
+    id: string;
+    projectId: string;
+    kind: CodexEntryKind;
+    name: string;
+    aliases: string[];
+    summary: string;
+    notes: string;
+    nowIso: string;
+  }): CodexEntry;
+  deleteCodexEntry(entryId: string): boolean;
 
   checkIntegrity(): { ok: boolean; details: string[] };
   rebindProjectIdentity(newProjectId: string, newTitle: string, nowIso: string): void;
@@ -488,9 +520,73 @@ export interface PdfRendererPort {
     outputPath: string;
     pageWidthInches: number;
     pageHeightInches: number;
+    marginTopMm?: number;
+    marginBottomMm?: number;
+    marginInsideMm?: number;
+    marginOutsideMm?: number;
   }): Promise<{ byteSize: number; validator: string }>;
+}
+
+export interface SvgRasterizerPort {
+  rasterizeSvgToPng(
+    svgData: Buffer,
+    width?: number | null,
+    height?: number | null,
+  ): Promise<{ data: Buffer; width: number; height: number } | null>;
 }
 
 export interface EnvironmentProbePort {
   check(workspacePath: string): Promise<EnvironmentCheck>;
+}
+
+export interface SecretVaultPort {
+  isAvailable(): boolean;
+  hasSecret(provider: AiProviderId): boolean;
+  getSecret(provider: AiProviderId): string | null;
+  setSecret(provider: AiProviderId, value: string): void;
+  deleteSecret(provider: AiProviderId): boolean;
+}
+
+export interface AiProviderPort {
+  suggestRewrite(params: {
+    provider: AiProviderId;
+    config: AiConnectorConfig;
+    apiKey: string | null;
+    originalText: string;
+    instruction: string;
+    signal?: AbortSignal;
+  }): Promise<{ proposedText: string; model: string }>;
+  transcribeAudio(params: {
+    config: AiConnectorConfig;
+    apiKey: string | null;
+    audioBuffer: Buffer;
+    fileName: string;
+    mimeType: string;
+    signal?: AbortSignal;
+  }): Promise<{ text: string; model: string }>;
+  captureUrl(params: {
+    url: string;
+    apiKey: string | null;
+    signal?: AbortSignal;
+  }): Promise<{ title: string; markdown: string }>;
+  ocrImage(params: {
+    config: AiConnectorConfig;
+    apiKey: string | null;
+    imageBuffer: Buffer;
+    mimeType: string;
+    signal?: AbortSignal;
+  }): Promise<{ markdown: string; model: string }>;
+  rerankDocuments(params: {
+    config: AiConnectorConfig;
+    apiKey: string | null;
+    query: string;
+    documents: string[];
+    signal?: AbortSignal;
+  }): Promise<Array<{ index: number; relevanceScore: number }>>;
+  embedTexts(params: {
+    config: AiConnectorConfig;
+    apiKey: string | null;
+    inputs: string[];
+    signal?: AbortSignal;
+  }): Promise<{ embeddings: number[][]; model: string }>;
 }

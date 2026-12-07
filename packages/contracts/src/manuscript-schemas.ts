@@ -15,6 +15,25 @@ export const ManuscriptMarkSchema = z.discriminatedUnion('type', [
     href: z.string().min(1).max(2048),
     title: z.string().max(500).optional(),
   }),
+  z.object({
+    type: z.literal('commentAnchor'),
+    threadId: z.string().min(1).max(128),
+  }),
+  z.object({
+    type: z.literal('suggestionInsert'),
+    suggestionId: z.string().min(1).max(128),
+    authorName: z.string().max(120).optional(),
+  }),
+  z.object({
+    type: z.literal('suggestionDelete'),
+    suggestionId: z.string().min(1).max(128),
+    authorName: z.string().max(120).optional(),
+  }),
+  z.object({
+    type: z.literal('citation'),
+    sourceId: z.string().min(1).max(128),
+    label: z.string().max(300).optional(),
+  }),
 ]);
 export type ManuscriptMark = z.infer<typeof ManuscriptMarkSchema>;
 
@@ -335,6 +354,8 @@ export const PagePreviewResultSchema = z.object({
   documentId: z.string().min(1),
   editionProfileId: z.string().min(1),
   html: z.string(),
+  compiledDocument: ManuscriptDocumentSchema.optional(),
+  compiledOutline: z.array(DocumentOutlineItemSchema).optional(),
   estimatedPages: z.number().int().positive(),
   wordCount: z.number().int().nonnegative(),
   generatedAt: z.string().datetime(),

@@ -13,10 +13,12 @@ import {
   computeBook3DGeometry,
   computeSlidingTextureWindow,
   extractNodeText,
+  stripUnacceptedSuggestions,
 } from '@ucs/domain';
-import { Book, BookOpen, Camera, RotateCcw } from 'lucide-react';
+import { Book, BookOpen, Camera, Film, RotateCcw } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { invokeCommand } from '../ipc-client.js';
 
 interface Preview3DViewProps {
@@ -24,11 +26,51 @@ interface Preview3DViewProps {
   manifest: ProjectManifest;
   documents: DocumentSummary[];
   reducedMotion: boolean;
+  darkMode: boolean;
   onReturnTo2DProof: () => void;
 }
 
+const CAMERA_OPEN_POSITION = new THREE.Vector3(0, 2.85, 3.55);
+const CAMERA_CLOSED_POSITION = new THREE.Vector3(1.6, 1.15, 3.8);
+
 type LightingPreset = 'daylight' | 'warm-editorial' | 'gallery-spot';
 type PresentationMode = 'open-spread' | 'closed-standing';
+type BindingType = 'hardcover' | 'paperback';
+type MaterialFinish = 'matte' | 'gloss' | 'linen';
+type CameraPreset = 'hero' | 'top-down' | 'spine-angle' | 'cover-straight';
+
+function createLinenBumpTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 2) {
+      for (let x = 0; x < 64; x += 2) {
+        const warp = (x + y) % 4 === 0 ? 155 : 102;
+        ctx.fillStyle = `rgb(${warp},${warp},${warp})`;
+        ctx.fillRect(x, y, 1, 2);
+        ctx.fillRect(x + 1, y + 1, 2, 1);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 24);
+  return tex;
+}
+
+const FINISH_PARAMS: Record<
+  MaterialFinish,
+  { label: string; roughness: number; metalness: number }
+> = {
+  matte: { label: 'Matte Coated', roughness: 0.78, metalness: 0.03 },
+  gloss: { label: 'Gloss Laminate', roughness: 0.16, metalness: 0.14 },
+  linen: { label: 'Woven Linen Cloth', roughness: 0.88, metalness: 0.02 },
+};
 
 interface StyledBlock {
   kind: 'h1' | 'h2' | 'h3' | 'p' | 'quote' | 'hr' | 'list';
@@ -483,6 +525,7 @@ export function Preview3DView({
   manifest,
   documents,
   reducedMotion,
+  darkMode,
   onReturnTo2DProof,
 }: Preview3DViewProps): React.ReactElement {
   const [selectedDocId, setSelectedDocId] = useState(
@@ -497,6 +540,9 @@ export function Preview3DView({
   coverImageRef.current = coverImageEl;
 
   const [presentationMode, setPresentationMode] = useState<PresentationMode>('open-spread');
+  const [bindingType, setBindingType] = useState<BindingType>('hardcover');
+  const [materialFinish, setMaterialFinish] = useState<MaterialFinish>('matte');
+  const [recordingTurntable, setRecordingTurntable] = useState(false);
   const [currentSpread, setCurrentSpread] = useState(0);
   const [lighting, setLighting] = useState<LightingPreset>('daylight');
   const [webglReady, setWebglReady] = useState(true);
@@ -518,12 +564,25 @@ export function Preview3DView({
 
   const leftMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const rightMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const turnMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const coverFrontMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const coverBackMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const coverSpineMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const bookGroupRef = useRef<THREE.Group | null>(null);
+  const stageMeshRef = useRef<THREE.Mesh | null>(null);
+  const contactMeshRef = useRef<THREE.Mesh | null>(null);
+  const linenBumpRef = useRef<THREE.CanvasTexture | null>(null);
+  const turntableRef = useRef<{ active: boolean; progress: number; startRotY: number }>({
+    active: false,
+    progress: 0,
+    startRotY: -0.32,
+  });
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const materialFinishRef = useRef<MaterialFinish>(materialFinish);
+  materialFinishRef.current = materialFinish;
 
   const textureCacheRef = useRef<
     Map<number, { left: THREE.CanvasTexture; right: THREE.CanvasTexture }>
@@ -555,20 +614,24 @@ export function Preview3DView({
           ),
         );
         const first = allContents[0]!;
+        const combinedDoc = stripUnacceptedSuggestions({
+          ...first.document,
+          content: allContents.flatMap((c) => c.document.content),
+        });
         setDocContent({
           ...first,
           title: manifest.title,
-          document: {
-            ...first.document,
-            content: allContents.flatMap((c) => c.document.content),
-          },
+          document: combinedDoc,
         });
       } else if (selectedDocId && selectedDocId !== '__ALL__') {
         const content = await invokeCommand('document.getContent', {
           projectId,
           documentId: selectedDocId,
         });
-        setDocContent(content);
+        setDocContent({
+          ...content,
+          document: stripUnacceptedSuggestions(content.document),
+        });
       } else {
         setDocContent(null);
       }
@@ -670,8 +733,11 @@ export function Preview3DView({
           });
           const leftTex = new THREE.CanvasTexture(leftCanvas);
           const rightTex = new THREE.CanvasTexture(rightCanvas);
+          const anisotropy = 4;
           leftTex.colorSpace = THREE.SRGBColorSpace;
           rightTex.colorSpace = THREE.SRGBColorSpace;
+          leftTex.anisotropy = anisotropy;
+          rightTex.anisotropy = anisotropy;
           textureCacheRef.current.set(idx, { left: leftTex, right: rightTex });
         }
       }
@@ -699,30 +765,44 @@ export function Preview3DView({
         canvas,
         antialias: true,
         preserveDrawingBuffer: true,
+        alpha: true,
       });
     } catch {
       setWebglReady(false);
       return;
     }
+    rendererRef.current = renderer;
 
     setWebglReady(true);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = darkMode ? 0.95 : 1.04;
 
     const width = canvas.clientWidth || 720;
     const height = canvas.clientHeight || 420;
     renderer.setSize(width, height, false);
 
     const preset = LIGHTING_PRESETS[lighting];
+    const sceneBg = darkMode && lighting !== 'gallery-spot' ? 0x171a21 : preset.bgHex;
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(preset.bgHex);
+    scene.background = new THREE.Color(sceneBg);
+    scene.environmentIntensity = darkMode ? 0.32 : 0.3;
     sceneRef.current = scene;
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnvironment = new RoomEnvironment();
+    const environmentTarget = pmrem.fromScene(roomEnvironment, 0.04);
+    scene.environment = environmentTarget.texture;
+    roomEnvironment.dispose();
+    pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
     if (presentationMode === 'closed-standing') {
-      camera.position.set(1.6, 1.15, 3.8);
+      camera.position.copy(CAMERA_CLOSED_POSITION);
     } else {
-      camera.position.set(0, 2.2, 4.6);
+      camera.position.copy(CAMERA_OPEN_POSITION);
     }
     cameraRef.current = camera;
 
@@ -731,16 +811,28 @@ export function Preview3DView({
     controls.minDistance = 2.0;
     controls.maxDistance = 9;
     controls.maxPolarAngle = Math.PI * 0.49;
+    controls.target.set(0, 0, 0);
     controlsRef.current = controls;
 
-    const ambient = new THREE.AmbientLight(0xffffff, preset.ambientIntensity);
+    const ambient = new THREE.AmbientLight(0xffffff, preset.ambientIntensity * 0.2);
     scene.add(ambient);
     ambientLightRef.current = ambient;
 
-    const keyLight = new THREE.DirectionalLight(preset.keyHex, preset.keyIntensity);
-    keyLight.position.set(3.2, 5.4, 3.8);
+    const keyLight = new THREE.DirectionalLight(preset.keyHex, preset.keyIntensity * 0.72);
+    keyLight.position.set(3.4, 5.6, 3.6);
     keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 14;
+    keyLight.shadow.camera.left = -4.5;
+    keyLight.shadow.camera.right = 4.5;
+    keyLight.shadow.camera.top = 4.5;
+    keyLight.shadow.camera.bottom = -4.5;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
+    keyLight.target.position.set(0, 0, 0);
     scene.add(keyLight);
+    scene.add(keyLight.target);
     keyLightRef.current = keyLight;
 
     const pageW = geometry.pageBlockWidthMm / 100;
@@ -750,6 +842,12 @@ export function Preview3DView({
 
     const bookGroup = new THREE.Group();
     scene.add(bookGroup);
+    bookGroupRef.current = bookGroup;
+
+    const linenBump = createLinenBumpTexture();
+    linenBumpRef.current = linenBump;
+    const finishCfg = FINISH_PARAMS[materialFinishRef.current];
+    const activeBump = materialFinishRef.current === 'linen' ? linenBump : null;
 
     const frontCanvas = drawCoverCanvas({
       title: manifest.title,
@@ -766,8 +864,10 @@ export function Preview3DView({
     frontTex.colorSpace = THREE.SRGBColorSpace;
     const frontMat = new THREE.MeshStandardMaterial({
       map: frontTex,
-      roughness: 0.48,
-      metalness: 0.08,
+      roughness: finishCfg.roughness,
+      metalness: finishCfg.metalness,
+      bumpMap: activeBump,
+      bumpScale: 0.025,
     });
     coverFrontMatRef.current = frontMat;
 
@@ -785,8 +885,10 @@ export function Preview3DView({
     backTex.colorSpace = THREE.SRGBColorSpace;
     const backMat = new THREE.MeshStandardMaterial({
       map: backTex,
-      roughness: 0.55,
-      metalness: 0.08,
+      roughness: finishCfg.roughness,
+      metalness: finishCfg.metalness,
+      bumpMap: activeBump,
+      bumpScale: 0.025,
     });
     coverBackMatRef.current = backMat;
 
@@ -803,12 +905,16 @@ export function Preview3DView({
     spineTex.colorSpace = THREE.SRGBColorSpace;
     const spineMat = new THREE.MeshStandardMaterial({
       map: spineTex,
-      roughness: 0.52,
-      metalness: 0.08,
+      roughness: finishCfg.roughness,
+      metalness: finishCfg.metalness,
+      bumpMap: activeBump,
+      bumpScale: 0.025,
     });
     coverSpineMatRef.current = spineMat;
 
     const disposables: Array<{ dispose: () => void }> = [
+      environmentTarget,
+      linenBump,
       frontTex,
       frontMat,
       backTex,
@@ -817,24 +923,66 @@ export function Preview3DView({
       spineMat,
     ];
 
+    for (const texture of [frontTex, backTex, spineTex]) {
+      texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    }
+
     // Desk shadow plane
     const stageGeom = new THREE.PlaneGeometry(14, 14);
-    const stageMat = new THREE.ShadowMaterial({ opacity: 0.18 });
+    const stageMat = new THREE.ShadowMaterial({ opacity: 0.08 });
     const stage = new THREE.Mesh(stageGeom, stageMat);
     stage.rotation.x = -Math.PI / 2;
     stage.position.y =
       presentationMode === 'closed-standing' ? -pageH / 2 - 0.04 : -blockThickness / 2 - 0.04;
     stage.receiveShadow = true;
     scene.add(stage);
+    stageMeshRef.current = stage;
     disposables.push(stageGeom, stageMat);
+
+    // Soft contact shadow so the book reads as resting on the desk
+    const contactCanvas = document.createElement('canvas');
+    contactCanvas.width = 256;
+    contactCanvas.height = 256;
+    const contactCtx = contactCanvas.getContext('2d');
+    if (contactCtx) {
+      const gradient = contactCtx.createRadialGradient(128, 128, 18, 128, 128, 126);
+      gradient.addColorStop(0, 'rgba(15,23,42,0.28)');
+      gradient.addColorStop(0.55, 'rgba(15,23,42,0.11)');
+      gradient.addColorStop(1, 'rgba(15,23,42,0)');
+      contactCtx.fillStyle = gradient;
+      contactCtx.fillRect(0, 0, 256, 256);
+    }
+    const contactTex = new THREE.CanvasTexture(contactCanvas);
+    contactTex.colorSpace = THREE.SRGBColorSpace;
+    const contactMat = new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const contactGeom = new THREE.PlaneGeometry(
+      presentationMode === 'closed-standing' ? 2.0 : 3.9,
+      presentationMode === 'closed-standing' ? 1.4 : 2.8,
+    );
+    const contact = new THREE.Mesh(contactGeom, contactMat);
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = stage.position.y + 0.002;
+    contact.renderOrder = 1;
+    scene.add(contact);
+    contactMeshRef.current = contact;
+    disposables.push(contactGeom, contactMat, contactTex);
 
     const paperMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.85 });
     disposables.push(paperMat);
 
+    const isHardcover = bindingType === 'hardcover';
+    const overhangW = isHardcover ? 0.07 : 0.004;
+    const overhangH = isHardcover ? 0.085 : 0.004;
+    const boardThick = isHardcover ? 0.036 : 0.014;
+
     if (presentationMode === 'closed-standing') {
-      const boardThick = 0.032;
-      const coverW = pageW + 0.06;
-      const coverH = pageH + 0.08;
+      const coverW = pageW + overhangW;
+      const coverH = pageH + overhangH;
       const totalDepth = blockThickness + boardThick * 2;
 
       const frontBoardGeom = new THREE.BoxGeometry(coverW, coverH, boardThick);
@@ -846,13 +994,13 @@ export function Preview3DView({
         frontMat,
         backMat,
       ]);
-      frontBoard.position.set(0.015, 0, blockThickness / 2 + boardThick / 2);
+      frontBoard.position.set(isHardcover ? 0.018 : 0.002, 0, blockThickness / 2 + boardThick / 2);
       frontBoard.castShadow = true;
       bookGroup.add(frontBoard);
 
       const backBoardGeom = new THREE.BoxGeometry(coverW, coverH, boardThick);
       const backBoard = new THREE.Mesh(backBoardGeom, backMat);
-      backBoard.position.set(0.015, 0, -blockThickness / 2 - boardThick / 2);
+      backBoard.position.set(isHardcover ? 0.018 : 0.002, 0, -blockThickness / 2 - boardThick / 2);
       backBoard.castShadow = true;
       bookGroup.add(backBoard);
 
@@ -865,7 +1013,7 @@ export function Preview3DView({
         backMat,
         backMat,
       ]);
-      spineBoard.position.set(-coverW / 2 + 0.015, 0, 0);
+      spineBoard.position.set(-coverW / 2 + (isHardcover ? 0.018 : 0.002), 0, 0);
       spineBoard.castShadow = true;
       bookGroup.add(spineBoard);
 
@@ -881,9 +1029,13 @@ export function Preview3DView({
       rightMatRef.current = null;
       turningLeafRef.current = null;
     } else {
-      const coverBoardGeom = new THREE.BoxGeometry(pageW * 2 + spineW + 0.08, 0.03, pageH + 0.08);
+      const coverBoardGeom = new THREE.BoxGeometry(
+        pageW * 2 + spineW + overhangW,
+        boardThick,
+        pageH + overhangH,
+      );
       const coverBoard = new THREE.Mesh(coverBoardGeom, backMat);
-      coverBoard.position.y = -blockThickness / 2 - 0.015;
+      coverBoard.position.y = -blockThickness / 2 - boardThick / 2;
       coverBoard.castShadow = true;
       bookGroup.add(coverBoard);
 
@@ -926,9 +1078,11 @@ export function Preview3DView({
       turnGeom.translate(pageW / 2, 0, 0);
       const turnMat = new THREE.MeshStandardMaterial({
         color: 0xfdfbf7,
-        roughness: 0.75,
+        roughness: 0.82,
+        metalness: 0,
         side: THREE.DoubleSide,
       });
+      turnMatRef.current = turnMat;
       const turningLeaf = new THREE.Mesh(turnGeom, turnMat);
       turningLeaf.rotation.order = 'YXZ';
       turningLeaf.rotation.x = -Math.PI / 2;
@@ -949,11 +1103,13 @@ export function Preview3DView({
       syncSpreadTextures(currentSpread);
     }
 
+    const gl = renderer.getContext();
     let rafId = 0;
-    const clock = new THREE.Clock();
-    const animate = () => {
+    let lastFrameTime = performance.now();
+    const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
-      const dt = clock.getDelta();
+      const dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+      lastFrameTime = now;
       const anim = turnAnimRef.current;
       if (anim.active && turningLeafRef.current) {
         anim.progress = Math.min(1, anim.progress + dt * 2.4);
@@ -966,10 +1122,21 @@ export function Preview3DView({
           turningLeafRef.current.visible = false;
         }
       }
+      const turntable = turntableRef.current;
+      if (turntable.active && bookGroupRef.current) {
+        turntable.progress = Math.min(1, turntable.progress + dt / 2.2);
+        bookGroupRef.current.rotation.y = turntable.startRotY + turntable.progress * Math.PI * 2;
+        if (turntable.progress >= 1) {
+          turntable.active = false;
+          bookGroupRef.current.rotation.y = turntable.startRotY;
+        }
+      }
       controls.update();
       renderer.render(scene, camera);
+      renderer.state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      renderer.state.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     };
-    animate();
+    rafId = requestAnimationFrame(animate);
 
     const onResize = () => {
       if (!canvasRef.current) return;
@@ -997,6 +1164,7 @@ export function Preview3DView({
       renderer.dispose();
       leftMatRef.current = null;
       rightMatRef.current = null;
+      turnMatRef.current = null;
       coverFrontMatRef.current = null;
       coverBackMatRef.current = null;
       coverSpineMatRef.current = null;
@@ -1004,10 +1172,17 @@ export function Preview3DView({
       controlsRef.current = null;
       cameraRef.current = null;
       sceneRef.current = null;
+      rendererRef.current = null;
+      bookGroupRef.current = null;
+      stageMeshRef.current = null;
+      contactMeshRef.current = null;
+      linenBumpRef.current = null;
     };
   }, [
     reducedMotion,
+    darkMode,
     presentationMode,
+    bindingType,
     geometry.pageBlockWidthMm,
     geometry.pageBlockHeightMm,
     geometry.spineWidthMm,
@@ -1022,14 +1197,16 @@ export function Preview3DView({
   useEffect(() => {
     const preset = LIGHTING_PRESETS[lighting];
     if (sceneRef.current) {
-      sceneRef.current.background = new THREE.Color(preset.bgHex);
+      const sceneBg = darkMode && lighting !== 'gallery-spot' ? 0x171a21 : preset.bgHex;
+      sceneRef.current.background = new THREE.Color(sceneBg);
+      sceneRef.current.environmentIntensity = darkMode ? 0.32 : 0.3;
     }
     if (ambientLightRef.current) {
-      ambientLightRef.current.intensity = preset.ambientIntensity;
+      ambientLightRef.current.intensity = preset.ambientIntensity * 0.2;
     }
     if (keyLightRef.current) {
       keyLightRef.current.color = new THREE.Color(preset.keyHex);
-      keyLightRef.current.intensity = preset.keyIntensity;
+      keyLightRef.current.intensity = preset.keyIntensity * 0.72;
     }
     if (coverFrontMatRef.current) {
       const nextFront = drawCoverCanvas({
@@ -1046,6 +1223,7 @@ export function Preview3DView({
       const oldTex = coverFrontMatRef.current.map;
       const nextTex = new THREE.CanvasTexture(nextFront);
       nextTex.colorSpace = THREE.SRGBColorSpace;
+      nextTex.anisotropy = 8;
       coverFrontMatRef.current.map = nextTex;
       coverFrontMatRef.current.needsUpdate = true;
       oldTex?.dispose();
@@ -1064,6 +1242,7 @@ export function Preview3DView({
       const oldTex = coverBackMatRef.current.map;
       const nextTex = new THREE.CanvasTexture(nextBack);
       nextTex.colorSpace = THREE.SRGBColorSpace;
+      nextTex.anisotropy = 8;
       coverBackMatRef.current.map = nextTex;
       coverBackMatRef.current.needsUpdate = true;
       oldTex?.dispose();
@@ -1081,12 +1260,14 @@ export function Preview3DView({
       const oldTex = coverSpineMatRef.current.map;
       const nextTex = new THREE.CanvasTexture(nextSpine);
       nextTex.colorSpace = THREE.SRGBColorSpace;
+      nextTex.anisotropy = 8;
       coverSpineMatRef.current.map = nextTex;
       coverSpineMatRef.current.needsUpdate = true;
       oldTex?.dispose();
     }
   }, [
     lighting,
+    darkMode,
     manifest.title,
     manifest.subtitle,
     manifest.author,
@@ -1094,6 +1275,39 @@ export function Preview3DView({
     activeProfile?.name,
     coverImageEl,
   ]);
+
+  // Update cover material finish (Matte / Gloss / Linen) live
+  useEffect(() => {
+    const cfg = FINISH_PARAMS[materialFinish];
+    const bump = materialFinish === 'linen' ? linenBumpRef.current : null;
+    for (const mat of [
+      coverFrontMatRef.current,
+      coverBackMatRef.current,
+      coverSpineMatRef.current,
+    ]) {
+      if (!mat) continue;
+      mat.roughness = cfg.roughness;
+      mat.metalness = cfg.metalness;
+      mat.bumpMap = bump;
+      mat.bumpScale = 0.025;
+      mat.needsUpdate = true;
+    }
+  }, [materialFinish]);
+
+  // Invalidate cached spread textures when the manuscript content changes
+  useEffect(() => {
+    for (const pair of textureCacheRef.current.values()) {
+      pair.left.dispose();
+      pair.right.dispose();
+    }
+    textureCacheRef.current.clear();
+    for (const material of [leftMatRef.current, rightMatRef.current, turnMatRef.current]) {
+      if (material) {
+        material.map = null;
+        material.needsUpdate = true;
+      }
+    }
+  }, [styledPages, manifest.title]);
 
   // Sync bounded spread textures whenever spread/content changes
   useEffect(() => {
@@ -1104,16 +1318,62 @@ export function Preview3DView({
     const next = Math.max(0, Math.min(geometry.totalSpreads - 1, currentSpread + direction));
     if (next === currentSpread) return;
     if (!reducedMotion) {
+      const currentPair = textureCacheRef.current.get(currentSpread);
+      if (currentPair && turnMatRef.current) {
+        turnMatRef.current.map = direction === 1 ? currentPair.right : currentPair.left;
+        turnMatRef.current.needsUpdate = true;
+      }
       turnAnimRef.current = { active: true, progress: 0, direction };
     }
     setCurrentSpread(next);
   };
 
-  const handleExportMockupPng = async () => {
+  const applyCameraPreset = (presetKey: CameraPreset) => {
+    const cam = cameraRef.current;
+    const ctrls = controlsRef.current;
+    if (!cam || !ctrls) return;
+    if (presetKey === 'hero') {
+      if (presentationMode === 'closed-standing') {
+        cam.position.set(1.65, 1.15, 3.65);
+      } else {
+        cam.position.set(0.75, 2.65, 3.45);
+      }
+    } else if (presetKey === 'top-down') {
+      cam.position.set(0, 4.4, 0.25);
+    } else if (presetKey === 'spine-angle') {
+      cam.position.set(-2.5, 1.1, 2.5);
+    } else if (presetKey === 'cover-straight') {
+      cam.position.set(0, 0.25, 3.9);
+    }
+    ctrls.target.set(0, 0, 0);
+    ctrls.update();
+  };
+
+  const handleExportMockupPng = async (transparent = false) => {
     setStatusMsg(null);
     let dataUrl: string;
     if (!reducedMotion && webglReady && canvasRef.current) {
-      dataUrl = canvasRef.current.toDataURL('image/png');
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      if (transparent && renderer && scene && camera) {
+        const prevBg = scene.background;
+        const prevStageVis = stageMeshRef.current?.visible ?? true;
+        const prevContactVis = contactMeshRef.current?.visible ?? true;
+        scene.background = null;
+        if (stageMeshRef.current) stageMeshRef.current.visible = false;
+        if (contactMeshRef.current) contactMeshRef.current.visible = false;
+        renderer.setClearColor(0x000000, 0);
+        renderer.clear();
+        renderer.render(scene, camera);
+        dataUrl = canvasRef.current.toDataURL('image/png');
+        scene.background = prevBg;
+        if (stageMeshRef.current) stageMeshRef.current.visible = prevStageVis;
+        if (contactMeshRef.current) contactMeshRef.current.visible = prevContactVis;
+        renderer.render(scene, camera);
+      } else {
+        dataUrl = canvasRef.current.toDataURL('image/png');
+      }
     } else {
       const fallback = drawCoverCanvas({
         title: manifest.title,
@@ -1126,7 +1386,19 @@ export function Preview3DView({
         coverImage: coverImageEl,
         side: 'front',
       });
-      dataUrl = fallback.toDataURL('image/png');
+      if (transparent) {
+        const framed = document.createElement('canvas');
+        framed.width = 760;
+        framed.height = 960;
+        const fctx = framed.getContext('2d');
+        if (fctx) {
+          fctx.clearRect(0, 0, framed.width, framed.height);
+          fctx.drawImage(fallback, 80, 48, 600, 864);
+        }
+        dataUrl = framed.toDataURL('image/png');
+      } else {
+        dataUrl = fallback.toDataURL('image/png');
+      }
     }
 
     try {
@@ -1136,7 +1408,7 @@ export function Preview3DView({
       });
       setStatusMsg({
         tone: 'success',
-        text: `Exported 3D promotional PNG (${res.byteSize} bytes) to ${res.outputPath}.`,
+        text: `Exported ${transparent ? 'transparent ' : ''}3D promotional PNG (${res.byteSize} bytes) to ${res.outputPath}.`,
       });
     } catch (err) {
       setStatusMsg({
@@ -1146,27 +1418,113 @@ export function Preview3DView({
     }
   };
 
+  const handleExportTurntableWebm = async () => {
+    if (recordingTurntable) return;
+    setStatusMsg(null);
+    if (
+      reducedMotion ||
+      !webglReady ||
+      !canvasRef.current ||
+      typeof MediaRecorder === 'undefined' ||
+      typeof canvasRef.current.captureStream !== 'function'
+    ) {
+      setStatusMsg({
+        tone: 'info',
+        text: '360° turntable WebM recording requires active WebGL and MediaRecorder support.',
+      });
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    const bookGroup = bookGroupRef.current;
+    const startRotY = bookGroup?.rotation.y ?? -0.32;
+    const stream = canvas.captureStream(30);
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      ? 'video/webm;codecs=vp9'
+      : 'video/webm';
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    setRecordingTurntable(true);
+    turntableRef.current = { active: true, progress: 0, startRotY };
+
+    await new Promise<void>((resolve) => {
+      recorder.onstop = () => resolve();
+      recorder.start(100);
+      setTimeout(() => {
+        turntableRef.current.active = false;
+        if (bookGroupRef.current) bookGroupRef.current.rotation.y = startRotY;
+        if (recorder.state !== 'inactive') recorder.stop();
+      }, 2250);
+    });
+
+    try {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to encode WebM turntable stream.'));
+        reader.readAsDataURL(blob);
+      });
+      const res = await invokeCommand('preview3d.saveVideo', {
+        projectId,
+        videoDataUrl: dataUrl,
+      });
+      setStatusMsg({
+        tone: 'success',
+        text: `Exported 360° 3D turntable WebM (${res.byteSize} bytes) to ${res.outputPath}.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to export 360° turntable WebM.',
+      });
+    } finally {
+      setRecordingTurntable(false);
+    }
+  };
+
   const preset = LIGHTING_PRESETS[lighting];
 
   return (
     <div className="studio-stack" data-testid="preview3d-studio-view">
-      <div className="studio-row" style={{ justifyContent: 'space-between' }}>
-        <div>
+      <div className="studio-row preview3d-header">
+        <div className="preview3d-header__intro">
           <h1 className="studio-hero__title">3D Book Presentation</h1>
           <p className="studio-hero__lead">
-            Interactive 3D book preview driven by your edition trim, spine depth, cover artwork, and
-            page-turn animation.
+            Interactive 3D proof driven by your trim, spine depth, cover artwork, and page turns.
           </p>
         </div>
-        <div className="studio-row">
+        <div className="studio-row preview3d-header__actions">
           <Button
-            onClick={() => void handleExportMockupPng()}
+            size="sm"
+            onClick={() => void handleExportMockupPng(false)}
             data-testid="preview3d-export-png-btn"
           >
-            <Camera size={14} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            <Camera size={13} strokeWidth={1.75} style={{ marginRight: 4 }} />
             Export 3D PNG
           </Button>
-          <Button onClick={onReturnTo2DProof} data-testid="preview3d-return-2d-btn">
+          <Button
+            size="sm"
+            onClick={() => void handleExportMockupPng(true)}
+            data-testid="preview3d-export-transparent-btn"
+          >
+            <Camera size={13} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            Transparent PNG
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handleExportTurntableWebm()}
+            disabled={recordingTurntable}
+            data-testid="preview3d-export-turntable-btn"
+          >
+            <Film size={13} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            {recordingTurntable ? 'Recording 360°…' : '360° WebM'}
+          </Button>
+          <Button size="sm" onClick={onReturnTo2DProof} data-testid="preview3d-return-2d-btn">
             Return to 2D Proof
           </Button>
         </div>
@@ -1185,7 +1543,7 @@ export function Preview3DView({
         />
       ) : (
         <>
-          <div className="studio-toolbar">
+          <div className="studio-toolbar preview3d-toolbar">
             <div className="studio-toolbar__group">
               <Button
                 size="sm"
@@ -1253,6 +1611,31 @@ export function Preview3DView({
                   </option>
                 ))}
               </select>
+
+              <select
+                aria-label="Binding type"
+                className="ucs-select"
+                value={bindingType}
+                onChange={(e) => setBindingType(e.target.value as BindingType)}
+                data-testid="preview3d-binding-select"
+              >
+                <option value="hardcover">Binding: Hardcover Overhang</option>
+                <option value="paperback">Binding: Paperback Flush</option>
+              </select>
+
+              <select
+                aria-label="Material finish"
+                className="ucs-select"
+                value={materialFinish}
+                onChange={(e) => setMaterialFinish(e.target.value as MaterialFinish)}
+                data-testid="preview3d-finish-select"
+              >
+                {(Object.keys(FINISH_PARAMS) as MaterialFinish[]).map((key) => (
+                  <option key={key} value={key}>
+                    Finish: {FINISH_PARAMS[key].label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="studio-toolbar__group">
@@ -1267,17 +1650,13 @@ export function Preview3DView({
           </div>
 
           <div
+            className="preview3d-stage"
             data-testid="preview3d-stage"
             style={{
-              height: '460px',
-              borderRadius: '12px',
-              background: preset.cssBg,
-              border: '1px solid var(--ucs-color-border)',
-              overflow: 'hidden',
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
+              background:
+                darkMode && lighting !== 'gallery-spot'
+                  ? 'radial-gradient(circle at 50% 30%, #232833 0%, #14171d 100%)'
+                  : preset.cssBg,
             }}
           >
             {reducedMotion || !webglReady ? (
@@ -1326,7 +1705,7 @@ export function Preview3DView({
             )}
           </div>
 
-          <div className="studio-toolbar">
+          <div className="studio-toolbar preview3d-toolbar">
             <div className="studio-toolbar__group">
               {presentationMode === 'open-spread' ? (
                 <>
@@ -1361,12 +1740,44 @@ export function Preview3DView({
               <Button
                 size="sm"
                 variant="ghost"
+                onClick={() => applyCameraPreset('hero')}
+                data-testid="preview3d-camera-hero"
+              >
+                Hero 3/4
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => applyCameraPreset('top-down')}
+                data-testid="preview3d-camera-top"
+              >
+                Top-Down
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => applyCameraPreset('spine-angle')}
+                data-testid="preview3d-camera-spine"
+              >
+                Spine
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => applyCameraPreset('cover-straight')}
+                data-testid="preview3d-camera-front"
+              >
+                Front
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
                 onClick={() => {
                   if (cameraRef.current && controlsRef.current) {
                     if (presentationMode === 'closed-standing') {
-                      cameraRef.current.position.set(1.6, 1.15, 3.8);
+                      cameraRef.current.position.copy(CAMERA_CLOSED_POSITION);
                     } else {
-                      cameraRef.current.position.set(0, 2.2, 4.6);
+                      cameraRef.current.position.copy(CAMERA_OPEN_POSITION);
                     }
                     controlsRef.current.target.set(0, 0, 0);
                     controlsRef.current.update();

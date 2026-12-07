@@ -61,7 +61,8 @@ describe('Research Studio & Editorial Review E2E (Real Electron App)', () => {
       await editor.waitFor({ state: 'visible' });
       await editor.click();
       await page.keyboard.type(' The ancient compass pointed due north across silent pines.');
-      await page.getByTestId('toolbar-save-revision-btn').click();
+      await page.getByTestId('toolbar-overflow-btn').click();
+      await page.getByTestId('overflow-save-revision-btn').click();
       await page.waitForSelector('[data-testid="inspector-revisions-list"]');
 
       // 3. Research Studio: add source -> annotate -> check bibliography & citation preflight
@@ -95,6 +96,20 @@ describe('Research Studio & Editorial Review E2E (Real Electron App)', () => {
       await page.waitForSelector('[data-testid="research-preflight-panel"]');
       expect(await page.getByTestId('research-preflight-panel').textContent()).toContain(
         'Uncited sources: 1',
+      );
+
+      // P2: Offline BibTeX import in 3-pane Research Studio
+      await page.waitForSelector('[data-testid="research-3pane-layout"]');
+      await page
+        .getByTestId('research-import-raw-input')
+        .fill(
+          '@book{tufte1990, title={Envisioning Information}, author={Edward Tufte}, year={1990}}',
+        );
+      await page.getByTestId('research-import-submit-btn').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="research-source-list"]')?.textContent ?? ''
+        ).includes('Envisioning Information'),
       );
 
       // 4. Review & Gates: editorial gate, comment thread, accept suggestion
@@ -141,6 +156,46 @@ describe('Research Studio & Editorial Review E2E (Real Electron App)', () => {
         ).includes('brass astrolabe'),
       );
       expect(await editor.textContent()).toContain('brass astrolabe');
+
+      // P2: @citation lookup, Suggesting Mode, Offline Prose Diagnostics, and Project Codex
+      await editor.click();
+      await page.keyboard.type(' @tufte');
+      await page.waitForSelector('[data-testid="editor-citation-menu"]');
+      await page.getByTestId('citation-item-0').click();
+      await page.waitForFunction(() =>
+        (
+          document.querySelector('[data-testid="manuscript-prosemirror-editor"]')?.textContent ?? ''
+        ).includes('Tufte'),
+      );
+
+      // Suggesting mode tracked edit + grouped consecutive deletions
+      await page.getByTestId('toolbar-suggesting-btn').click();
+      await page.keyboard.type('DraftNote');
+      await page.waitForSelector('ins.ucs-pm-sug-insert');
+
+      // Prose Diagnostics tab
+      await page.getByTestId('inspector-tab-prose').click();
+      await page.waitForSelector('[data-testid="inspector-prose-panel"]');
+      expect(await page.getByTestId('inspector-prose-panel').textContent()).toContain(
+        'Sentence Length Pacing',
+      );
+
+      // Project Codex tab + mention detection
+      await page.getByTestId('inspector-tab-codex').click();
+      await page.waitForSelector('[data-testid="inspector-codex-panel"]');
+      await page.getByTestId('codex-name-input').fill('brass astrolabe');
+      await page.getByTestId('codex-save-btn').click();
+      await page.waitForFunction(() =>
+        (document.querySelector('[data-testid="codex-entries-list"]')?.textContent ?? '').includes(
+          '1 in doc',
+        ),
+      );
+
+      // Verify unaccepted Suggesting Mode insertion (DraftNote) NEVER leaks into Publish Live Previewer
+      await page.getByTestId('nav-publish-btn').click();
+      await page.waitForSelector('[data-testid="page-preview-panel"]');
+      await page.waitForSelector('.ucs-preview-body');
+      expect(await page.getByTestId('page-preview-panel').textContent()).not.toContain('DraftNote');
 
       expect(pageErrors).toEqual([]);
     } finally {

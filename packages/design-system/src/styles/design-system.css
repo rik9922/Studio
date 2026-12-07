@@ -155,9 +155,14 @@
   --ucs-shadow-lg: var(--shadow-modal);
 
   /* Motion (§34.3) */
+  --ucs-duration-instant: 80ms;
   --ucs-duration-fast: 120ms;
   --ucs-duration-normal: 180ms;
+  --ucs-duration-moderate: 260ms;
+  --ucs-duration-slow: 420ms;
   --ucs-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ucs-ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
+  --ucs-ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
 
   /* Focus & Hit Targets */
   --ucs-focus-ring: 0 0 0 2px var(--ucs-color-surface-elevated), 0 0 0 4px var(--ucs-color-focus);
@@ -170,77 +175,132 @@
   --ucs-z-popover: 40;
   --ucs-z-modal: 60;
   --ucs-z-palette: 80;
+
+  /* Showcase glass & gradient tokens (light fallback) */
+  --ucs-color-glass: rgba(255, 255, 255, 0.72);
+  --ucs-color-glass-strong: rgba(251, 248, 242, 0.94);
+  --ucs-color-glow-primary: rgba(109, 74, 200, 0.18);
+  --ucs-color-glow-secondary: rgba(11, 110, 109, 0.12);
+  --ucs-gradient-canvas:
+    radial-gradient(1000px 700px at 70% 0%, rgba(109, 74, 200, 0.1), transparent 60%),
+    var(--color-canvas);
+  --ucs-gradient-primary: linear-gradient(
+    135deg,
+    var(--color-accent-primary),
+    var(--color-accent-premium)
+  );
+  --ucs-gradient-hero: linear-gradient(120deg, rgba(109, 74, 200, 0.95), rgba(11, 110, 109, 0.65));
+
+  /* Warm paper for the writing canvas */
+  --ucs-color-paper: #fbf8f2;
+  --ucs-color-paper-ink: #1f1a14;
+  --ucs-color-paper-muted: #5f5546;
+  --ucs-color-paper-border: #ded3c2;
+
+  /* Hero and warm-paper accents */
+  --ucs-color-hero-ink: #f8f4ff;
+  --ucs-color-hero-muted: #d7cbf2;
+  --ucs-color-hero-border: rgba(255, 255, 255, 0.16);
+  --ucs-color-paper-accent: #5b21b6;
 }
 
 /* 2. Explicit dark theme */
 [data-theme='dark'] {
   color-scheme: dark;
 
-  /* Canvas and surfaces */
-  --color-canvas: #111318;
-  --color-surface: #1a1d24;
-  --color-surface-elevated: #252a33;
-  --color-surface-hover: #2e3440;
-  --color-surface-active: #363d4b;
-  --color-border: #333a45;
-  --color-border-strong: #46505d;
+  /* Canvas and surfaces — Showcase Violet default */
+  --color-canvas: #080615;
+  --color-surface: #0f0a20;
+  --color-surface-elevated: #17102b;
+  --color-surface-hover: #211637;
+  --color-surface-active: #2b1d47;
+  --color-border: #2d2147;
+  --color-border-strong: #4b3a72;
 
   /* Text */
-  --color-text-primary: #f2f0ea;
-  --color-text-secondary: #9aa0aa;
-  --color-text-muted: #969da9;
-  --color-text-disabled: #6a707a;
-  --color-text-on-accent: #111318;
+  --color-text-primary: #f5f1ff;
+  --color-text-secondary: #c9bee4;
+  --color-text-muted: #b3a6d0;
+  --color-text-disabled: #7d719b;
+  --color-text-on-accent: #160b2b;
 
-  /* Primary amber accent */
-  --color-accent-primary: #e8a33d;
-  --color-accent-primary-hover: #f2b457;
-  --color-accent-primary-active: #c98a2c;
-  --color-accent-primary-soft: #3a2e1c;
+  /* Primary violet accent */
+  --color-accent-primary: #b79cff;
+  --color-accent-primary-hover: #c9b4ff;
+  --color-accent-primary-active: #9b7bff;
+  --color-accent-primary-soft: #2a1b4e;
 
   /* Secondary teal accent */
-  --color-accent-secondary: #4fd1c5;
-  --color-accent-secondary-hover: #6bd9ce;
-  --color-accent-secondary-active: #38b2a7;
-  --color-accent-secondary-soft: #173b38;
+  --color-accent-secondary: #5eead4;
+  --color-accent-secondary-hover: #7df0de;
+  --color-accent-secondary-active: #3fd4bc;
+  --color-accent-secondary-soft: #10363a;
 
-  /* Premium violet accent */
-  --color-accent-premium: #a78bfa;
-  --color-accent-premium-hover: #bba5fb;
-  --color-accent-premium-active: #9374e8;
-  --color-accent-premium-soft: #2e2547;
+  /* Premium magenta accent */
+  --color-accent-premium: #f0abfc;
+  --color-accent-premium-hover: #f5c2ff;
+  --color-accent-premium-active: #e879f9;
+  --color-accent-premium-soft: #3a1846;
 
   /* Status colors */
-  --color-success: #5bc98a;
-  --color-success-hover: #74d69c;
-  --color-success-active: #47b376;
-  --color-success-soft: #1d3528;
+  --color-success: #6ee7b7;
+  --color-success-hover: #8df0c9;
+  --color-success-active: #4fd4a0;
+  --color-success-soft: #103528;
 
-  --color-warning: #e0a73c;
-  --color-warning-hover: #ebb756;
-  --color-warning-active: #c7922e;
-  --color-warning-soft: #3b2d14;
+  --color-warning: #f5c97a;
+  --color-warning-hover: #fad694;
+  --color-warning-active: #e0ac4d;
+  --color-warning-soft: #3a2a12;
 
-  --color-danger: #f07b6c;
-  --color-danger-hover: #f59284;
-  --color-danger-active: #d96455;
-  --color-danger-soft: #3b1d19;
+  --color-danger: #fda4af;
+  --color-danger-hover: #febac4;
+  --color-danger-active: #f87187;
+  --color-danger-soft: #3b1622;
 
   /* Focus and interaction */
-  --color-focus-ring: #e8a33d;
-  --color-selection: #3a2e1c;
-  --color-overlay: rgba(6, 8, 11, 0.62);
-  --color-scrim: rgba(6, 8, 11, 0.45);
+  --color-focus-ring: #c4b5fd;
+  --color-selection: #2a1b4e;
+  --color-overlay: rgba(4, 2, 12, 0.72);
+  --color-scrim: rgba(4, 2, 12, 0.5);
 
   /* Shadows */
-  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.35);
-  --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.45), 0 24px 64px rgba(0, 0, 0, 0.45);
-  --ucs-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.45), 0 16px 40px rgba(0, 0, 0, 0.42);
+  --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.55), 0 32px 80px rgba(0, 0, 0, 0.5);
+  --ucs-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
 
   /* Optional 3D preview treatment */
-  --color-preview-backdrop: #0d1015;
-  --color-preview-grid: rgba(255, 255, 255, 0.06);
-  --color-preview-highlight: #e8a33d;
+  --color-preview-backdrop: #0a0618;
+  --color-preview-grid: rgba(255, 255, 255, 0.07);
+  --color-preview-highlight: #b79cff;
+
+  /* Showcase glass & gradient tokens */
+  --ucs-color-glass: rgba(23, 16, 43, 0.72);
+  --ucs-color-glass-strong: rgba(10, 6, 21, 0.94);
+  --ucs-color-glow-primary: rgba(167, 139, 250, 0.3);
+  --ucs-color-glow-secondary: rgba(94, 234, 212, 0.16);
+  --ucs-gradient-canvas:
+    radial-gradient(1100px 760px at 72% -10%, rgba(124, 58, 237, 0.3), transparent 60%),
+    radial-gradient(800px 600px at 100% 100%, rgba(34, 211, 238, 0.12), transparent 60%),
+    var(--color-canvas);
+  --ucs-gradient-primary: linear-gradient(
+    135deg,
+    var(--color-accent-primary),
+    var(--color-accent-premium)
+  );
+  --ucs-gradient-hero: linear-gradient(115deg, rgba(76, 29, 149, 0.95), rgba(14, 116, 144, 0.6));
+
+  /* Warm paper for the writing canvas */
+  --ucs-color-paper: #f3ecdd;
+  --ucs-color-paper-ink: #241b12;
+  --ucs-color-paper-muted: #6b5b47;
+  --ucs-color-paper-border: #d6cab8;
+
+  /* Hero and warm-paper accents */
+  --ucs-color-hero-ink: #f8f4ff;
+  --ucs-color-hero-muted: #d7cbf2;
+  --ucs-color-hero-border: rgba(255, 255, 255, 0.16);
+  --ucs-color-paper-accent: #5b21b6;
 }
 
 /* 3. System dark fallback (active when theme preference is "system" and OS prefers dark) */
@@ -248,71 +308,99 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
 
-    /* Canvas and surfaces */
-    --color-canvas: #111318;
-    --color-surface: #1a1d24;
-    --color-surface-elevated: #252a33;
-    --color-surface-hover: #2e3440;
-    --color-surface-active: #363d4b;
-    --color-border: #333a45;
-    --color-border-strong: #46505d;
+    /* Canvas and surfaces — Showcase Violet default */
+    --color-canvas: #080615;
+    --color-surface: #0f0a20;
+    --color-surface-elevated: #17102b;
+    --color-surface-hover: #211637;
+    --color-surface-active: #2b1d47;
+    --color-border: #2d2147;
+    --color-border-strong: #4b3a72;
 
     /* Text */
-    --color-text-primary: #f2f0ea;
-    --color-text-secondary: #9aa0aa;
-    --color-text-muted: #969da9;
-    --color-text-disabled: #6a707a;
-    --color-text-on-accent: #111318;
+    --color-text-primary: #f5f1ff;
+    --color-text-secondary: #c9bee4;
+    --color-text-muted: #b3a6d0;
+    --color-text-disabled: #7d719b;
+    --color-text-on-accent: #160b2b;
 
-    /* Primary amber accent */
-    --color-accent-primary: #e8a33d;
-    --color-accent-primary-hover: #f2b457;
-    --color-accent-primary-active: #c98a2c;
-    --color-accent-primary-soft: #3a2e1c;
+    /* Primary violet accent */
+    --color-accent-primary: #b79cff;
+    --color-accent-primary-hover: #c9b4ff;
+    --color-accent-primary-active: #9b7bff;
+    --color-accent-primary-soft: #2a1b4e;
 
     /* Secondary teal accent */
-    --color-accent-secondary: #4fd1c5;
-    --color-accent-secondary-hover: #6bd9ce;
-    --color-accent-secondary-active: #38b2a7;
-    --color-accent-secondary-soft: #173b38;
+    --color-accent-secondary: #5eead4;
+    --color-accent-secondary-hover: #7df0de;
+    --color-accent-secondary-active: #3fd4bc;
+    --color-accent-secondary-soft: #10363a;
 
-    /* Premium violet accent */
-    --color-accent-premium: #a78bfa;
-    --color-accent-premium-hover: #bba5fb;
-    --color-accent-premium-active: #9374e8;
-    --color-accent-premium-soft: #2e2547;
+    /* Premium magenta accent */
+    --color-accent-premium: #f0abfc;
+    --color-accent-premium-hover: #f5c2ff;
+    --color-accent-premium-active: #e879f9;
+    --color-accent-premium-soft: #3a1846;
 
     /* Status colors */
-    --color-success: #5bc98a;
-    --color-success-hover: #74d69c;
-    --color-success-active: #47b376;
-    --color-success-soft: #1d3528;
+    --color-success: #6ee7b7;
+    --color-success-hover: #8df0c9;
+    --color-success-active: #4fd4a0;
+    --color-success-soft: #103528;
 
-    --color-warning: #e0a73c;
-    --color-warning-hover: #ebb756;
-    --color-warning-active: #c7922e;
-    --color-warning-soft: #3b2d14;
+    --color-warning: #f5c97a;
+    --color-warning-hover: #fad694;
+    --color-warning-active: #e0ac4d;
+    --color-warning-soft: #3a2a12;
 
-    --color-danger: #f07b6c;
-    --color-danger-hover: #f59284;
-    --color-danger-active: #d96455;
-    --color-danger-soft: #3b1d19;
+    --color-danger: #fda4af;
+    --color-danger-hover: #febac4;
+    --color-danger-active: #f87187;
+    --color-danger-soft: #3b1622;
 
     /* Focus and interaction */
-    --color-focus-ring: #e8a33d;
-    --color-selection: #3a2e1c;
-    --color-overlay: rgba(6, 8, 11, 0.62);
-    --color-scrim: rgba(6, 8, 11, 0.45);
+    --color-focus-ring: #c4b5fd;
+    --color-selection: #2a1b4e;
+    --color-overlay: rgba(4, 2, 12, 0.72);
+    --color-scrim: rgba(4, 2, 12, 0.5);
 
     /* Shadows */
-    --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.35);
-    --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.45), 0 24px 64px rgba(0, 0, 0, 0.45);
-    --ucs-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.45), 0 16px 40px rgba(0, 0, 0, 0.42);
+    --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.55), 0 32px 80px rgba(0, 0, 0, 0.5);
+    --ucs-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
 
     /* Optional 3D preview treatment */
-    --color-preview-backdrop: #0d1015;
-    --color-preview-grid: rgba(255, 255, 255, 0.06);
-    --color-preview-highlight: #e8a33d;
+    --color-preview-backdrop: #0a0618;
+    --color-preview-grid: rgba(255, 255, 255, 0.07);
+    --color-preview-highlight: #b79cff;
+
+    /* Showcase glass & gradient tokens */
+    --ucs-color-glass: rgba(23, 16, 43, 0.72);
+    --ucs-color-glass-strong: rgba(10, 6, 21, 0.94);
+    --ucs-color-glow-primary: rgba(167, 139, 250, 0.3);
+    --ucs-color-glow-secondary: rgba(94, 234, 212, 0.16);
+    --ucs-gradient-canvas:
+      radial-gradient(1100px 760px at 72% -10%, rgba(124, 58, 237, 0.3), transparent 60%),
+      radial-gradient(800px 600px at 100% 100%, rgba(34, 211, 238, 0.12), transparent 60%),
+      var(--color-canvas);
+    --ucs-gradient-primary: linear-gradient(
+      135deg,
+      var(--color-accent-primary),
+      var(--color-accent-premium)
+    );
+    --ucs-gradient-hero: linear-gradient(115deg, rgba(76, 29, 149, 0.95), rgba(14, 116, 144, 0.6));
+
+    /* Warm paper for the writing canvas */
+    --ucs-color-paper: #f3ecdd;
+    --ucs-color-paper-ink: #241b12;
+    --ucs-color-paper-muted: #6b5b47;
+    --ucs-color-paper-border: #d6cab8;
+
+    /* Hero and warm-paper accents */
+    --ucs-color-hero-ink: #f8f4ff;
+    --ucs-color-hero-muted: #d7cbf2;
+    --ucs-color-hero-border: rgba(255, 255, 255, 0.16);
+    --ucs-color-paper-accent: #5b21b6;
   }
 }
 
@@ -462,14 +550,88 @@
 /* Reduced Motion (§14.3, §34.3) */
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --ucs-duration-instant: 0ms;
     --ucs-duration-fast: 0ms;
     --ucs-duration-normal: 0ms;
+    --ucs-duration-moderate: 0ms;
+    --ucs-duration-slow: 0ms;
+  }
+
+  .ucs-animate-in,
+  .ucs-dialog,
+  .ucs-dialog-backdrop {
+    animation: none !important;
   }
 }
 
 [data-reduced-motion='true'] {
+  --ucs-duration-instant: 0ms;
   --ucs-duration-fast: 0ms;
   --ucs-duration-normal: 0ms;
+  --ucs-duration-moderate: 0ms;
+  --ucs-duration-slow: 0ms;
+}
+
+[data-reduced-motion='true'] .ucs-animate-in,
+[data-reduced-motion='true'] .ucs-dialog,
+[data-reduced-motion='true'] .ucs-dialog-backdrop {
+  animation: none !important;
+}
+
+/* Shared animation curves — quiet, short, never in the way of input */
+@keyframes ucs-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ucs-fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ucs-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ucs-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ucs-shimmer {
+  from {
+    background-position: -240px 0;
+  }
+  to {
+    background-position: 240px 0;
+  }
+}
+
+.ucs-animate-in {
+  animation: ucs-fade-rise var(--ucs-duration-moderate) var(--ucs-ease-decelerate) both;
 }
 
 /* Base Reset */
@@ -530,17 +692,39 @@ input[type='radio'] {
   transition:
     background var(--ucs-duration-fast) var(--ucs-ease-standard),
     border-color var(--ucs-duration-fast) var(--ucs-ease-standard),
-    color var(--ucs-duration-fast) var(--ucs-ease-standard);
+    color var(--ucs-duration-fast) var(--ucs-ease-standard),
+    box-shadow var(--ucs-duration-fast) var(--ucs-ease-standard),
+    transform var(--ucs-duration-instant) var(--ucs-ease-standard);
   white-space: nowrap;
+  user-select: none;
 }
 
 .ucs-btn:hover:not(:disabled) {
   background: var(--ucs-color-surface-hover);
 }
 
+.ucs-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
 .ucs-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.ucs-btn svg {
+  flex-shrink: 0;
+}
+
+.ucs-btn--icon {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+
+.ucs-btn--sm.ucs-btn--icon {
+  min-height: 28px;
+  padding: 0;
 }
 
 .ucs-btn--primary {
@@ -714,9 +898,87 @@ input[type='radio'] {
   font-size: var(--ucs-text-body);
 }
 
+.ucs-input:hover,
+.ucs-select:hover,
+.ucs-textarea:hover {
+  border-color: var(--ucs-color-text-muted);
+}
+
+.ucs-input:focus-visible,
+.ucs-select:focus-visible,
+.ucs-textarea:focus-visible {
+  border-color: var(--ucs-color-focus);
+}
+
+.ucs-select {
+  appearance: none;
+  padding-right: 30px;
+  background-color: var(--ucs-color-surface-elevated);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ucs-color-text-muted) 50%),
+    linear-gradient(135deg, var(--ucs-color-text-muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) calc(50% + 1px),
+    calc(100% - 10px) calc(50% + 1px);
+  background-size:
+    5px 5px,
+    5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
 .ucs-textarea {
   resize: vertical;
   min-height: 76px;
+}
+
+/* Progressive disclosure for optional/secondary form fields */
+.ucs-disclosure {
+  border-top: 1px solid var(--ucs-color-border);
+  padding-top: 4px;
+}
+
+.ucs-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 0;
+  color: var(--ucs-color-text-secondary);
+  font-size: var(--ucs-text-ui-label);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.ucs-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ucs-disclosure > summary::before {
+  content: '›';
+  width: 12px;
+  font-size: 17px;
+  line-height: 1;
+  text-align: center;
+  color: var(--ucs-color-text-muted);
+  transition: transform var(--ucs-duration-fast) var(--ucs-ease-standard);
+}
+
+.ucs-disclosure[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.ucs-disclosure > summary:hover {
+  color: var(--ucs-color-text-primary);
+}
+
+.ucs-disclosure__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ucs-space-4);
+  padding-top: var(--ucs-space-3);
+  animation: ucs-fade-rise var(--ucs-duration-normal) var(--ucs-ease-decelerate) both;
 }
 
 .ucs-badge {
@@ -802,18 +1064,21 @@ input[type='radio'] {
   justify-content: center;
   padding: var(--ucs-space-6);
   z-index: var(--ucs-z-modal);
+  animation: ucs-fade-in var(--ucs-duration-normal) var(--ucs-ease-standard) both;
 }
 
 .ucs-dialog {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 560px;
-  max-height: 90vh;
-  overflow: auto;
+  max-height: min(88vh, 900px);
+  overflow: hidden;
   background: var(--ucs-color-surface-elevated);
   border: 1px solid var(--ucs-color-border-strong);
   border-radius: var(--ucs-radius-lg);
   box-shadow: var(--ucs-shadow-lg);
-  padding: var(--ucs-space-6);
+  animation: ucs-pop-in var(--ucs-duration-moderate) var(--ucs-ease-decelerate) both;
 }
 
 .ucs-dialog__header {
@@ -821,13 +1086,35 @@ input[type='radio'] {
   align-items: center;
   justify-content: space-between;
   gap: var(--ucs-space-3);
-  margin-bottom: var(--ucs-space-4);
+  padding: 20px 24px 0;
+  margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .ucs-dialog__title {
   margin: 0;
   font-size: var(--ucs-text-page-title);
   font-weight: 600;
+}
+
+.ucs-dialog__body {
+  padding: 0 24px 24px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+}
+
+.ucs-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ucs-space-3);
+  padding: 12px 24px;
+  border-top: 1px solid var(--ucs-color-border);
+  background: var(--ucs-color-surface);
+  border-radius: 0 0 var(--ucs-radius-lg) var(--ucs-radius-lg);
+  flex-shrink: 0;
 }
 
 .ucs-empty-state {

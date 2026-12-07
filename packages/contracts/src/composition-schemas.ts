@@ -38,6 +38,7 @@ export const CompositionFrameSchema = z.object({
   opacity: z.number().min(0).max(1).default(1),
   rotationDeg: z.number().min(-180).max(180).default(0),
   imageFit: CompositionFrameImageFitSchema.default('cover'),
+  linkedNextFrameId: z.string().max(128).nullable().default(null),
 });
 export type CompositionFrame = z.infer<typeof CompositionFrameSchema>;
 
@@ -107,6 +108,7 @@ export const CompositionFrameInputSchema = z
     opacity: z.number().min(0).max(1).default(1),
     rotationDeg: z.number().min(-180).max(180).default(0),
     imageFit: CompositionFrameImageFitSchema.default('cover'),
+    linkedNextFrameId: z.string().trim().max(128).nullable().optional(),
   })
   .strict();
 
@@ -128,6 +130,7 @@ export const CompositionMasterFrameSchema = z.object({
   opacity: z.number().min(0).max(1).default(1),
   rotationDeg: z.number().min(-180).max(180).default(0),
   imageFit: CompositionFrameImageFitSchema.default('cover'),
+  linkedNextFrameId: z.string().max(128).nullable().optional(),
 });
 export type CompositionMasterFrame = z.infer<typeof CompositionMasterFrameSchema>;
 

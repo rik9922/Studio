@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import type {
   EditionProfile,
   EditionProfileConfig,
@@ -13,6 +14,7 @@ import {
   extractNodeText,
   extractOutline,
   sanitizeLinkHref,
+  stripUnacceptedSuggestions,
 } from '@ucs/domain';
 import { createZipBuffer, readZipBuffer, type ZipInputEntry } from './zip.js';
 
@@ -74,6 +76,14 @@ function fontStack(family: EditionProfileConfig['fontFamily']): string {
   }
 }
 
+function escapeCssStringContent(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/</g, '\\3c ')
+    .replace(/\r?\n/g, ' ');
+}
+
 function sceneBreakMarkup(ornament: EditionProfileConfig['sceneBreakOrnament']): string {
   switch (ornament) {
     case 'fleuron':
@@ -107,6 +117,7 @@ function buildBookStyleCss(cfg: EditionProfileConfig): string {
     cfg.bookStyle === 'modern'
       ? `
       .ucs-title-page { text-align: left; justify-content: flex-start; border-bottom: 3px solid #1c1917; }
+      .ucs-title-page p { text-align: left; }
       .ucs-book-title { letter-spacing: -0.02em; font-weight: 700; }
       h1 { font-size: 1.9em; letter-spacing: -0.02em; font-weight: 700; margin: 1.4em 0 0.6em; }
       h2 { font-size: 1.3em; text-transform: uppercase; letter-spacing: 0.06em; color: #44403c; }
@@ -140,6 +151,7 @@ function buildBookStyleCss(cfg: EditionProfileConfig): string {
       margin: 1.8em auto;
     }
     .ucs-cover-page {
+      page: cover;
       page-break-after: always;
       display: flex;
       align-items: center;
@@ -147,6 +159,7 @@ function buildBookStyleCss(cfg: EditionProfileConfig): string {
       min-height: 100%;
       margin: 0;
       padding: 0;
+      overflow: hidden;
     }
     .ucs-cover-page img {
       max-width: 100%;
@@ -300,7 +313,8 @@ export function renderManuscriptToPagedHtml(params: {
   assetDataUrls: Map<string, string>;
   previewMode?: boolean;
 }): string {
-  const { doc, documentTitle, manifest, profile, assetDataUrls, previewMode } = params;
+  const { doc: rawDoc, documentTitle, manifest, profile, assetDataUrls, previewMode } = params;
+  const doc = stripUnacceptedSuggestions(rawDoc);
   const cfg = profile.config;
   const trim = TRIM_DIMENSIONS[cfg.trimSize];
   const outline = extractOutline(doc);
@@ -386,6 +400,16 @@ export function renderManuscriptToPagedHtml(params: {
       .ucs-page-sheet {
         padding: 0;
       }
+      .ucs-cover-page {
+        width: ${trim.widthMm}mm;
+        height: ${Math.max(10, Number((trim.heightMm - 0.5).toFixed(2)))}mm;
+        min-height: 0;
+      }
+      .ucs-cover-page img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
     `;
 
   return `<!DOCTYPE html>
@@ -399,7 +423,7 @@ export function renderManuscriptToPagedHtml(params: {
       margin: ${cfg.marginTopMm}mm ${cfg.marginOutsideMm}mm ${cfg.marginBottomMm}mm ${cfg.marginInsideMm}mm;
       ${
         cfg.runningHeader
-          ? `@top-center { content: "${escapeHtml(manifest.title)}"; font-size: 8.5pt; color: #57534e; }`
+          ? `@top-center { content: "${escapeCssStringContent(manifest.title)}"; font-size: 8.5pt; color: #57534e; }`
           : ''
       }
       ${
@@ -408,6 +432,18 @@ export function renderManuscriptToPagedHtml(params: {
           : ''
       }
     }
+    @page cover {
+      size: ${trim.widthMm}mm ${trim.heightMm}mm;
+      margin: 0;
+      @top-center { content: none; }
+      @bottom-center { content: none; }
+    }
+    @page frontmatter {
+      size: ${trim.widthMm}mm ${trim.heightMm}mm;
+      margin: ${cfg.marginTopMm}mm ${cfg.marginOutsideMm}mm ${cfg.marginBottomMm}mm ${cfg.marginInsideMm}mm;
+      @top-center { content: none; }
+      @bottom-center { content: none; }
+    }
     ${previewShellCss}
     .ucs-page-sheet {
       font-family: ${fontStack(cfg.fontFamily)};
@@ -415,6 +451,7 @@ export function renderManuscriptToPagedHtml(params: {
       line-height: ${cfg.lineHeight};
     }
     .ucs-title-page {
+      page: frontmatter;
       page-break-after: always;
       min-height: ${Math.round(trim.heightMm * 0.72)}mm;
       display: flex;
@@ -422,22 +459,29 @@ export function renderManuscriptToPagedHtml(params: {
       justify-content: center;
       text-align: center;
     }
+    .ucs-title-page p {
+      text-align: center;
+      hyphens: none;
+    }
     .ucs-book-title { font-size: 2.2em; margin: 0 0 0.4em; line-height: 1.2; }
     .ucs-book-subtitle { font-size: 1.2em; color: #57534e; margin: 0 0 1.4em; }
     .ucs-book-author { font-size: 1.1em; font-weight: 600; margin: 0 0 2em; }
     .ucs-book-edition { font-size: 0.85em; color: #78716c; text-transform: uppercase; letter-spacing: 0.08em; }
-    .ucs-toc { page-break-after: always; }
+    .ucs-toc { page: frontmatter; page-break-after: always; }
     .ucs-toc h2 { margin-top: 0; border-bottom: 1px solid #d6d3d1; padding-bottom: 0.3em; }
     .ucs-toc ol { list-style: none; padding-left: 0; }
     .ucs-toc li { margin: 0.35em 0; }
     .ucs-toc__level-2 { padding-left: 1.2em; }
     .ucs-toc__level-3 { padding-left: 2.4em; font-size: 0.95em; }
-    .ucs-toc a { color: inherit; text-decoration: none; }
+    .ucs-toc a { color: inherit; text-decoration: none; display: flex; align-items: baseline; gap: 6px; }
+    .ucs-toc__label { flex: 0 1 auto; }
+    .ucs-toc__leader { flex: 1 1 auto; border-bottom: 1px dotted #a8a29e; min-width: 16px; transform: translateY(-0.22em); }
+    .ucs-toc__page { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: #57534e; font-size: 0.92em; }
     h1, h2, h3, h4 { page-break-after: avoid; line-height: 1.25; }
     h1 { font-size: 1.75em; margin: 1.2em 0 0.5em; }
     h2 { font-size: 1.35em; margin: 1.1em 0 0.45em; }
     h3 { font-size: 1.15em; margin: 1em 0 0.4em; }
-    p { margin: 0 0 0.75em; text-align: justify; orphans: 2; widows: 2; }
+    p { margin: 0 0 0.75em; text-align: justify; hyphens: auto; -webkit-hyphens: auto; orphans: 2; widows: 2; }
     blockquote { border-left: 3px solid #a8a29e; margin: 1em 0; padding: 0.25em 0 0.25em 1em; color: #44403c; font-style: italic; }
     pre { background: #f5f5f4; padding: 0.75em 1em; border-radius: 4px; overflow-x: auto; font-size: 0.88em; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
@@ -463,6 +507,238 @@ export function renderManuscriptToPagedHtml(params: {
 </html>`;
 }
 
+/**
+ * Pass-2 TOC injection: inserts measured print page numbers and dotted leaders into rendered TOC entries.
+ */
+export function injectTocPageNumbers(
+  html: string,
+  pageNumbersByHeadingId: Record<string, number>,
+): string {
+  return html.replace(
+    /<li\b([^>]*)><a href="#([^"]+)">([\s\S]*?)<\/a><\/li>/g,
+    (full, liAttrs: string, targetId: string, labelHtml: string) => {
+      const pageNum = pageNumbersByHeadingId[targetId];
+      if (typeof pageNum !== 'number' || !Number.isFinite(pageNum) || pageNum < 1) {
+        return full;
+      }
+      return `<li${liAttrs}><a href="#${targetId}"><span class="ucs-toc__label">${labelHtml}</span><span class="ucs-toc__leader" aria-hidden="true"></span><span class="ucs-toc__page">${Math.round(pageNum)}</span></a></li>`;
+    },
+  );
+}
+
+function decodePdfName(rawName: string): string {
+  return rawName.replace(/#([0-9a-fA-F]{2})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+
+function decodePdfLiteralString(rawLiteral: string): string {
+  return rawLiteral
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\b/g, '\b')
+    .replace(/\\f/g, '\f')
+    .replace(/\\([()\\])/g, '$1');
+}
+
+function parsePdfObjectsMap(pdfBuffer: Buffer): Map<number, string> {
+  const objects = new Map<number, string>();
+  const objectStartOffsets = new Map<number, number>();
+  const raw = pdfBuffer.toString('latin1');
+
+  const objRe = /(?:^|[\r\n])\s*(\d+)\s+\d+\s+obj\b([\s\S]*?)\bendobj\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = objRe.exec(raw)) !== null) {
+    const id = Number(match[1]);
+    if (Number.isFinite(id)) {
+      objects.set(id, match[2] ?? '');
+      objectStartOffsets.set(id, match.index);
+    }
+  }
+
+  // Also expand PDF 1.5+ /ObjStm compressed object streams if present
+  const streamToken = Buffer.from('stream', 'ascii');
+  const endStreamToken = Buffer.from('endstream', 'ascii');
+  for (const [objId, body] of [...objects.entries()]) {
+    if (!/\/Type\s*\/ObjStm\b/.test(body)) continue;
+    const nMatch = /\/N\s+(\d+)/.exec(body);
+    const firstMatch = /\/First\s+(\d+)/.exec(body);
+    if (!nMatch || !firstMatch) continue;
+    const count = Number(nMatch[1]);
+    const first = Number(firstMatch[1]);
+    if (!Number.isFinite(count) || !Number.isFinite(first) || count <= 0) continue;
+
+    const headerOffset = objectStartOffsets.get(objId);
+    if (headerOffset === undefined) continue;
+    const streamIdx = pdfBuffer.indexOf(streamToken, headerOffset);
+    if (streamIdx === -1) continue;
+    let dataStart = streamIdx + streamToken.length;
+    if (pdfBuffer[dataStart] === 0x0d && pdfBuffer[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (pdfBuffer[dataStart] === 0x0a || pdfBuffer[dataStart] === 0x0d) dataStart += 1;
+    const endIdx = pdfBuffer.indexOf(endStreamToken, dataStart);
+    if (endIdx === -1) continue;
+
+    try {
+      const inflated = zlib.inflateSync(pdfBuffer.subarray(dataStart, endIdx)).toString('latin1');
+      const headerTokens = inflated.slice(0, first).trim().split(/\s+/);
+      const entries: Array<{ id: number; offset: number }> = [];
+      for (let i = 0; i + 1 < headerTokens.length && entries.length < count; i += 2) {
+        const id = Number(headerTokens[i]);
+        const offset = Number(headerTokens[i + 1]);
+        if (Number.isFinite(id) && Number.isFinite(offset)) {
+          entries.push({ id, offset });
+        }
+      }
+      for (let i = 0; i < entries.length; i += 1) {
+        const curr = entries[i]!;
+        const nextOffset =
+          i + 1 < entries.length ? entries[i + 1]!.offset : inflated.length - first;
+        objects.set(curr.id, inflated.slice(first + curr.offset, first + nextOffset));
+      }
+    } catch {
+      // Ignore malformed/non-deflate streams
+    }
+  }
+
+  return objects;
+}
+
+/**
+ * Extracts exact 1-based page numbers for HTML `#id` named destinations directly from
+ * a Chromium-rendered Pass-1 PDF (`/Catalog -> /Pages -> /Kids` + `/Dests` / `/Names /Dests`).
+ */
+export function extractTocPageNumbersFromPdf(pdfBuffer: Buffer): Record<string, number> {
+  if (pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    return {};
+  }
+  const objects = parsePdfObjectsMap(pdfBuffer);
+  if (objects.size === 0) return {};
+
+  let catalogBody: string | null = null;
+  for (const body of objects.values()) {
+    if (/\/Type\s*\/Catalog\b/.test(body)) {
+      catalogBody = body;
+      break;
+    }
+  }
+  if (!catalogBody) return {};
+
+  const pagesRootMatch = /\/Pages\s+(\d+)\s+\d+\s+R\b/.exec(catalogBody);
+  const pageNumberByObjId = new Map<number, number>();
+  const visitedPagesNodes = new Set<number>();
+
+  const collectLeafPages = (nodeId: number): void => {
+    if (visitedPagesNodes.has(nodeId)) return;
+    visitedPagesNodes.add(nodeId);
+    const body = objects.get(nodeId);
+    if (!body) return;
+    if (/\/Type\s*\/Page\b(?!s)/.test(body)) {
+      pageNumberByObjId.set(nodeId, pageNumberByObjId.size + 1);
+      return;
+    }
+    const kidsMatch = /\/Kids\s*\[([\s\S]*?)\]/.exec(body);
+    if (!kidsMatch) return;
+    const refRe = /(\d+)\s+\d+\s+R\b/g;
+    let ref: RegExpExecArray | null;
+    while ((ref = refRe.exec(kidsMatch[1] ?? '')) !== null) {
+      collectLeafPages(Number(ref[1]));
+    }
+  };
+
+  if (pagesRootMatch) {
+    collectLeafPages(Number(pagesRootMatch[1]));
+  }
+  if (pageNumberByObjId.size === 0) {
+    for (const [id, body] of objects.entries()) {
+      if (/\/Type\s*\/Page\b(?!s)/.test(body)) {
+        pageNumberByObjId.set(id, pageNumberByObjId.size + 1);
+      }
+    }
+  }
+  if (pageNumberByObjId.size === 0) return {};
+
+  const resolvePageObjIdFromDest = (destExpr: string): number | null => {
+    const trimmed = destExpr.trim();
+    const arrayMatch = /\[\s*(\d+)\s+\d+\s+R\b/.exec(trimmed);
+    if (arrayMatch) {
+      return Number(arrayMatch[1]);
+    }
+    const refMatch = /^(\d+)\s+\d+\s+R\b/.exec(trimmed);
+    if (refMatch) {
+      const targetBody = objects.get(Number(refMatch[1]));
+      if (!targetBody) return null;
+      const innerArray = /\[\s*(\d+)\s+\d+\s+R\b/.exec(targetBody);
+      if (innerArray) return Number(innerArray[1]);
+    }
+    return null;
+  };
+
+  const result: Record<string, number> = {};
+  const recordDest = (name: string, destExpr: string) => {
+    const pageObjId = resolvePageObjIdFromDest(destExpr);
+    if (pageObjId === null) return;
+    const pageNum = pageNumberByObjId.get(pageObjId);
+    if (typeof pageNum === 'number' && pageNum >= 1) {
+      result[name] = pageNum;
+    }
+  };
+
+  // 1. PDF 1.1 /Dests dictionary on /Catalog (Chromium Skia printToPDF default)
+  const destsRefMatch = /\/Dests\s+(\d+)\s+\d+\s+R\b/.exec(catalogBody);
+  const destsDictBody = destsRefMatch
+    ? (objects.get(Number(destsRefMatch[1])) ?? '')
+    : (/\/Dests\s*<<([\s\S]*?)>>/.exec(catalogBody)?.[1] ?? '');
+
+  if (destsDictBody) {
+    const entryRe = /\/([^\s/[\]<>()]+)\s*(\[[\s\S]*?\]|\d+\s+\d+\s+R)/g;
+    let m: RegExpExecArray | null;
+    while ((m = entryRe.exec(destsDictBody)) !== null) {
+      const name = decodePdfName(m[1] ?? '');
+      if (name) {
+        recordDest(name, m[2] ?? '');
+      }
+    }
+  }
+
+  // 2. PDF 1.2+ /Names << /Dests ... >> Name Tree fallback
+  const namesRefMatch = /\/Names\s+(\d+)\s+\d+\s+R\b/.exec(catalogBody);
+  const namesBody = namesRefMatch ? (objects.get(Number(namesRefMatch[1])) ?? '') : catalogBody;
+  const namesDestsMatch = /\/Dests\s+(\d+)\s+\d+\s+R\b/.exec(namesBody);
+  if (namesDestsMatch) {
+    const visitedTree = new Set<number>();
+    const walkNameTree = (nodeId: number): void => {
+      if (visitedTree.has(nodeId)) return;
+      visitedTree.add(nodeId);
+      const body = objects.get(nodeId);
+      if (!body) return;
+      const namesArrMatch = /\/Names\s*\[([\s\S]*?)\]/.exec(body);
+      if (namesArrMatch) {
+        const arrStr = namesArrMatch[1] ?? '';
+        const pairRe = /\(((?:[^()\\]|\\.)*)\)\s*(\[[\s\S]*?\]|\d+\s+\d+\s+R)/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = pairRe.exec(arrStr)) !== null) {
+          const name = decodePdfLiteralString(pm[1] ?? '');
+          if (name) {
+            recordDest(name, pm[2] ?? '');
+          }
+        }
+      }
+      const kidsMatch = /\/Kids\s*\[([\s\S]*?)\]/.exec(body);
+      if (kidsMatch) {
+        const refRe = /(\d+)\s+\d+\s+R\b/g;
+        let rm: RegExpExecArray | null;
+        while ((rm = refRe.exec(kidsMatch[1] ?? '')) !== null) {
+          walkNameTree(Number(rm[1]));
+        }
+      }
+    };
+    walkNameTree(Number(namesDestsMatch[1]));
+  }
+
+  return result;
+}
+
 // ============================================================================
 // EPUB 3.3 Archive Builder & Structural Validator (UCS-IO-004)
 // ============================================================================
@@ -474,6 +750,9 @@ export interface EpubAssetFile {
   data: Buffer;
   width?: number | null;
   height?: number | null;
+  pngFallbackData?: Buffer;
+  pngFallbackWidth?: number | null;
+  pngFallbackHeight?: number | null;
 }
 
 interface EpubChapterChunk {
@@ -535,7 +814,8 @@ export function buildEpub3Archive(params: {
   assets: EpubAssetFile[];
   modifiedIso: string;
 }): Buffer {
-  const { doc, documentTitle, manifest, profile, assets, modifiedIso } = params;
+  const { doc: rawDoc, documentTitle, manifest, profile, assets, modifiedIso } = params;
+  const doc = stripUnacceptedSuggestions(rawDoc);
   const cfg = profile.config;
   const lang = manifest.language || 'en';
   const bookTitle = manifest.title || documentTitle || 'Untitled Book';
@@ -853,5 +1133,123 @@ export function validateEpub3Archive(epubBuffer: Buffer): ExportValidationReport
     byteSize: epubBuffer.length,
     checks,
     warnings,
+  };
+}
+
+export interface PdfStructuralInfo {
+  headerOk: boolean;
+  eofOk: boolean;
+  byteSize: number;
+  pageCount: number | null;
+  mediaBoxes: Array<{ widthPts: number; heightPts: number }>;
+}
+
+function extractPdfObjectsText(pdfBuffer: Buffer): string {
+  const raw = pdfBuffer.toString('latin1');
+  const chunks: string[] = [raw];
+
+  // Also scan FlateDecode streams (e.g., PDF 1.5+ /ObjStm) so page tree /MediaBox are visible
+  const streamToken = Buffer.from('stream', 'ascii');
+  const endStreamToken = Buffer.from('endstream', 'ascii');
+  let cursor = 0;
+  while (cursor < pdfBuffer.length) {
+    const startIdx = pdfBuffer.indexOf(streamToken, cursor);
+    if (startIdx === -1) break;
+    // Skip `endstream` false-positives
+    if (startIdx >= 3 && pdfBuffer.subarray(startIdx - 3, startIdx).toString('ascii') === 'end') {
+      cursor = startIdx + streamToken.length;
+      continue;
+    }
+    let dataStart = startIdx + streamToken.length;
+    if (pdfBuffer[dataStart] === 0x0d && pdfBuffer[dataStart + 1] === 0x0a) {
+      dataStart += 2;
+    } else if (pdfBuffer[dataStart] === 0x0a || pdfBuffer[dataStart] === 0x0d) {
+      dataStart += 1;
+    } else {
+      cursor = dataStart;
+      continue;
+    }
+    const endIdx = pdfBuffer.indexOf(endStreamToken, dataStart);
+    if (endIdx === -1) break;
+    const compressed = pdfBuffer.subarray(dataStart, endIdx);
+    if (compressed.length > 0 && compressed.length < 4 * 1024 * 1024) {
+      try {
+        const inflated = zlib.inflateSync(compressed);
+        chunks.push(inflated.toString('latin1'));
+      } catch {
+        // Ignore non-deflate or partial streams
+      }
+    }
+    cursor = endIdx + endStreamToken.length;
+  }
+
+  return chunks.join('\n');
+}
+
+/**
+ * Inspects a PDF binary buffer for header/EOF markers, page tree `/Count`, and `/MediaBox` dimensions.
+ */
+export function inspectPdfStructure(pdfBuffer: Buffer): PdfStructuralInfo {
+  const headerOk = pdfBuffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  const tailText = pdfBuffer.subarray(Math.max(0, pdfBuffer.length - 1024)).toString('latin1');
+  const eofOk = tailText.includes('%%EOF');
+
+  if (!headerOk) {
+    return {
+      headerOk: false,
+      eofOk,
+      byteSize: pdfBuffer.length,
+      pageCount: null,
+      mediaBoxes: [],
+    };
+  }
+
+  const text = extractPdfObjectsText(pdfBuffer);
+
+  let maxPagesCount: number | null = null;
+  const pagesPattern1 = /\/Type\s*\/Pages\b[\s\S]{0,400}?\/Count\s+(\d+)/g;
+  const pagesPattern2 = /\/Count\s+(\d+)[\s\S]{0,400}?\/Type\s*\/Pages\b/g;
+  for (const re of [pagesPattern1, pagesPattern2]) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const count = Number(m[1]);
+      if (Number.isFinite(count) && count >= 0) {
+        maxPagesCount = maxPagesCount === null ? count : Math.max(maxPagesCount, count);
+      }
+    }
+  }
+
+  // Fallback: count individual `/Type /Page` (not `/Pages`) dictionaries if `/Type /Pages` was absent
+  let pageLeafCount = 0;
+  const leafRe = /\/Type\s*\/Page\b(?!s)/g;
+  while (leafRe.exec(text) !== null) {
+    pageLeafCount += 1;
+  }
+
+  const pageCount =
+    maxPagesCount !== null ? maxPagesCount : pageLeafCount > 0 ? pageLeafCount : null;
+
+  const mediaBoxes: Array<{ widthPts: number; heightPts: number }> = [];
+  const mediaBoxRe =
+    /\/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]/g;
+  let mb: RegExpExecArray | null;
+  while ((mb = mediaBoxRe.exec(text)) !== null) {
+    const x0 = Number(mb[1]);
+    const y0 = Number(mb[2]);
+    const x1 = Number(mb[3]);
+    const y1 = Number(mb[4]);
+    const widthPts = Math.round((x1 - x0) * 100) / 100;
+    const heightPts = Math.round((y1 - y0) * 100) / 100;
+    if (widthPts > 0 && heightPts > 0) {
+      mediaBoxes.push({ widthPts, heightPts });
+    }
+  }
+
+  return {
+    headerOk,
+    eofOk,
+    byteSize: pdfBuffer.length,
+    pageCount,
+    mediaBoxes,
   };
 }

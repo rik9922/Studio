@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   CompatibilityModeSchema,
+  DocumentStatusSchema,
   DocumentTypeSchema,
   type ErrorPayloadSchema,
   IPC_SCHEMA_VERSION,
@@ -33,6 +34,10 @@ import {
 import {
   type BibliographyResult,
   type CitationPreflightReport,
+  type CodexEntry,
+  CodexDeletePayloadSchema,
+  CodexListPayloadSchema,
+  CodexUpsertPayloadSchema,
   type DuplicateSourceGroup,
   type EditorialGate,
   ResearchCreateAnnotationPayloadSchema,
@@ -40,6 +45,8 @@ import {
   ResearchDeleteAnnotationPayloadSchema,
   ResearchDeleteSourcePayloadSchema,
   ResearchGenerateBibliographyPayloadSchema,
+  ResearchImportTextPayloadSchema,
+  type ResearchImportTextResult,
   ResearchListAnnotationsPayloadSchema,
   ResearchProjectPayloadSchema,
   ResearchUpdateSourcePayloadSchema,
@@ -82,6 +89,7 @@ import {
   ExtensionsUninstallPayloadSchema,
   type InstalledExtensionRecord,
   Preview3DSaveMockupPayloadSchema,
+  Preview3DSaveVideoPayloadSchema,
   type SyncConfig,
   SyncConfigurePayloadSchema,
   type SyncConflictRecord,
@@ -90,6 +98,20 @@ import {
   SyncResolveConflictPayloadSchema,
   type SyncRunResult,
 } from './extensions-sync-schemas.js';
+import {
+  AiCancelJobPayloadSchema,
+  AiCaptureUrlPayloadSchema,
+  AiDeleteApiKeyPayloadSchema,
+  AiEmbedResearchPayloadSchema,
+  AiOcrImagePayloadSchema,
+  type AiProviderId,
+  AiRerankResearchPayloadSchema,
+  AiSetApiKeyPayloadSchema,
+  type AiStatusResult,
+  AiSuggestRewritePayloadSchema,
+  AiTranscribeAudioPayloadSchema,
+  AiUpdateConfigPayloadSchema,
+} from './ai-schemas.js';
 
 const SemVerStringSchema = z
   .string()
@@ -182,7 +204,7 @@ export const WorkspacePreferencesSchema = z.object({
   setupComplete: z.boolean().default(false),
   tourCompleted: z.boolean().default(false),
   defaultWorkspacePath: z.string().min(1).max(1024),
-  theme: ThemePreferenceSchema.default('light'),
+  theme: ThemePreferenceSchema.default('dark'),
   highContrast: z.boolean().default(false),
   reducedMotion: z.boolean().default(false),
   actorId: z.string().min(1).max(128),
@@ -237,6 +259,11 @@ export const DocumentSummarySchema = z.object({
   projectId: z.string().min(1),
   title: z.string().min(1).max(200),
   documentType: DocumentTypeSchema,
+  status: DocumentStatusSchema.default('draft'),
+  synopsis: z.string().max(1000).default(''),
+  excerpt: z.string().max(300).default(''),
+  wordCount: z.number().int().nonnegative().default(0),
+  sortOrder: z.number().int().nonnegative().default(0),
   language: z.string().min(2).max(32),
   wordGoal: z.number().int().min(0).max(500000).default(1500),
   schemaVersion: z.number().int().positive(),
@@ -495,8 +522,44 @@ export const DocumentRenamePayloadSchema = z
     projectId: z.string().min(1).max(128),
     documentId: z.string().min(1).max(128),
     title: z.string().trim().min(1, 'Document title is required').max(200).optional(),
+    documentType: DocumentTypeSchema.optional(),
+    status: DocumentStatusSchema.optional(),
+    synopsis: z.string().max(1000).optional(),
+    sortOrder: z.number().int().min(0).max(10000).optional(),
     language: z.string().trim().min(2).max(32).optional(),
     wordGoal: z.number().int().min(0).max(500000).optional(),
+  })
+  .strict();
+
+export const DocumentReorderPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    orderedDocumentIds: z.array(z.string().min(1).max(128)).min(1).max(500),
+  })
+  .strict();
+
+export const WritingDailyEntrySchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  wordsWritten: z.number().int().nonnegative(),
+});
+export type WritingDailyEntry = z.infer<typeof WritingDailyEntrySchema>;
+
+export const WritingRitualsStateSchema = z.object({
+  dailyGoalWords: z.number().int().min(50).max(50000).default(500),
+  sprintDurationMinutes: z.number().int().min(1).max(180).default(25),
+  sprintEndsAt: z.string().datetime().nullable().default(null),
+  sprintRemainingSeconds: z.number().int().nonnegative().nullable().default(null),
+  history: z.array(WritingDailyEntrySchema).max(90).default([]),
+});
+export type WritingRitualsState = z.infer<typeof WritingRitualsStateSchema>;
+
+export const WorkspaceUpdateWritingRitualsPayloadSchema = z
+  .object({
+    dailyGoalWords: z.number().int().min(50).max(50000).optional(),
+    sprintDurationMinutes: z.number().int().min(1).max(180).optional(),
+    sprintEndsAt: z.string().datetime().nullable().optional(),
+    sprintRemainingSeconds: z.number().int().nonnegative().nullable().optional(),
+    addWordsDelta: z.number().int().min(0).max(100000).optional(),
   })
   .strict();
 
@@ -764,6 +827,8 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'workspace.pickFile': WorkspacePickFilePayloadSchema,
   'workspace.pickSavePath': WorkspacePickSavePathPayloadSchema,
   'workspace.runEnvironmentCheck': EmptyPayloadSchema,
+  'workspace.getWritingRituals': EmptyPayloadSchema,
+  'workspace.updateWritingRituals': WorkspaceUpdateWritingRitualsPayloadSchema,
   'project.create': ProjectCreatePayloadSchema,
   'project.createDemo': EmptyPayloadSchema,
   'project.open': ProjectOpenPayloadSchema,
@@ -776,6 +841,7 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'document.create': DocumentCreatePayloadSchema,
   'document.list': DocumentListPayloadSchema,
   'document.rename': DocumentRenamePayloadSchema,
+  'document.reorder': DocumentReorderPayloadSchema,
   'document.delete': DocumentDeletePayloadSchema,
   'document.createSection': SectionCreatePayloadSchema,
   'document.updateSection': SectionUpdatePayloadSchema,
@@ -831,6 +897,10 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'research.detectDuplicates': ResearchProjectPayloadSchema,
   'research.generateBibliography': ResearchGenerateBibliographyPayloadSchema,
   'research.preflight': ResearchProjectPayloadSchema,
+  'research.importText': ResearchImportTextPayloadSchema,
+  'codex.list': CodexListPayloadSchema,
+  'codex.upsert': CodexUpsertPayloadSchema,
+  'codex.delete': CodexDeletePayloadSchema,
   'review.listThreads': ReviewListForDocumentPayloadSchema,
   'review.createThread': ReviewCreateThreadPayloadSchema,
   'review.addComment': ReviewAddCommentPayloadSchema,
@@ -853,6 +923,18 @@ export const COMMAND_PAYLOAD_SCHEMAS = {
   'sync.resolveConflict': SyncResolveConflictPayloadSchema,
   'sync.exportAuditLog': SyncExportAuditLogPayloadSchema,
   'preview3d.saveMockup': Preview3DSaveMockupPayloadSchema,
+  'preview3d.saveVideo': Preview3DSaveVideoPayloadSchema,
+  'ai.getStatus': EmptyPayloadSchema,
+  'ai.updateConfig': AiUpdateConfigPayloadSchema,
+  'ai.setApiKey': AiSetApiKeyPayloadSchema,
+  'ai.deleteApiKey': AiDeleteApiKeyPayloadSchema,
+  'ai.suggestRewrite': AiSuggestRewritePayloadSchema,
+  'ai.transcribeAudio': AiTranscribeAudioPayloadSchema,
+  'ai.captureUrl': AiCaptureUrlPayloadSchema,
+  'ai.ocrImage': AiOcrImagePayloadSchema,
+  'ai.rerankResearch': AiRerankResearchPayloadSchema,
+  'ai.embedResearch': AiEmbedResearchPayloadSchema,
+  'ai.cancelJob': AiCancelJobPayloadSchema,
   'diagnostics.getSummary': EmptyPayloadSchema,
 } as const;
 
@@ -889,6 +971,8 @@ export interface CommandResultMap {
   'workspace.pickFile': PickFileResult;
   'workspace.pickSavePath': PickSavePathResult;
   'workspace.runEnvironmentCheck': EnvironmentCheck;
+  'workspace.getWritingRituals': WritingRitualsState;
+  'workspace.updateWritingRituals': WritingRitualsState;
   'project.create': OpenedProject;
   'project.createDemo': OpenedProject;
   'project.open': OpenedProject;
@@ -905,6 +989,7 @@ export interface CommandResultMap {
   'document.create': DocumentSummary;
   'document.list': DocumentSummary[];
   'document.rename': DocumentSummary;
+  'document.reorder': DocumentSummary[];
   'document.delete': { deleted: boolean };
   'document.createSection': SectionSummary;
   'document.updateSection': SectionSummary[];
@@ -960,6 +1045,10 @@ export interface CommandResultMap {
   'research.detectDuplicates': DuplicateSourceGroup[];
   'research.generateBibliography': BibliographyResult;
   'research.preflight': CitationPreflightReport;
+  'research.importText': ResearchImportTextResult;
+  'codex.list': CodexEntry[];
+  'codex.upsert': CodexEntry;
+  'codex.delete': { deleted: boolean };
   'review.listThreads': ReviewThread[];
   'review.createThread': ReviewThread;
   'review.addComment': ReviewThread;
@@ -988,6 +1077,21 @@ export interface CommandResultMap {
   };
   'sync.exportAuditLog': { auditPath: string; conflictCount: number };
   'preview3d.saveMockup': { outputPath: string; byteSize: number };
+  'preview3d.saveVideo': { outputPath: string; byteSize: number };
+  'ai.getStatus': AiStatusResult;
+  'ai.updateConfig': AiStatusResult;
+  'ai.setApiKey': AiStatusResult;
+  'ai.deleteApiKey': AiStatusResult;
+  'ai.suggestRewrite': { suggestion: ReviewSuggestion; model: string; provider: AiProviderId };
+  'ai.transcribeAudio': { text: string; model: string };
+  'ai.captureUrl': { asset: AssetRecord; source?: ResearchSource; markdownPreview: string };
+  'ai.ocrImage': { markdown: string; model: string };
+  'ai.rerankResearch': { results: Array<{ sourceId: string; title: string; score: number }> };
+  'ai.embedResearch': {
+    model: string;
+    results: Array<{ sourceId: string; title: string; score: number }>;
+  };
+  'ai.cancelJob': { cancelled: boolean };
   'diagnostics.getSummary': DiagnosticsSummary;
 }
 

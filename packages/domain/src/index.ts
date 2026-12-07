@@ -6,3 +6,4 @@ export * from './research-review.js';
 export * from './composition.js';
 export * from './preview3d.js';
 export * from './extensions.js';
+export * from './prose-diagnostics.js';

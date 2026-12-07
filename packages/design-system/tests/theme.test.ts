@@ -284,7 +284,7 @@ describe('@ucs/design-system — Daylight Studio Light / Dark / System Theme (UC
     expect(fakeDoc.documentElement.dataset['theme']).toBeUndefined();
     expect(fakeDoc.documentElement.dataset['themePreference']).toBe('system');
 
-    // In-memory storage round-trip + invalid value fallback to Light (§34.1)
+    // In-memory storage round-trip + invalid value fallback to Dark (Showcase Violet default)
     const map = new Map<string, string>();
     const memStorage: MinimalStorage = {
       getItem: (k) => map.get(k) ?? null,
@@ -293,24 +293,24 @@ describe('@ucs/design-system — Daylight Studio Light / Dark / System Theme (UC
       },
     };
     expect(readCachedTheme(memStorage)).toBeNull();
-    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('light');
-    expect(fakeDoc.documentElement.dataset['theme']).toBe('light');
-
-    writeCachedTheme('dark', memStorage);
-    expect(map.get(THEME_STORAGE_KEY)).toBe('dark');
     expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('dark');
     expect(fakeDoc.documentElement.dataset['theme']).toBe('dark');
+
+    writeCachedTheme('light', memStorage);
+    expect(map.get(THEME_STORAGE_KEY)).toBe('light');
+    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('light');
+    expect(fakeDoc.documentElement.dataset['theme']).toBe('light');
 
     writeCachedTheme('system', memStorage);
     expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('system');
     expect(fakeDoc.documentElement.dataset['theme']).toBeUndefined();
     expect(fakeDoc.documentElement.dataset['themePreference']).toBe('system');
 
-    // Corrupted cached value safely falls back to Light default
+    // Corrupted cached value safely falls back to Dark default
     map.set(THEME_STORAGE_KEY, 'sepia-invalid');
     expect(readCachedTheme(memStorage)).toBeNull();
-    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('light');
-    expect(fakeDoc.documentElement.dataset['theme']).toBe('light');
+    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('dark');
+    expect(fakeDoc.documentElement.dataset['theme']).toBe('dark');
 
     // Accessibility cache round-trip + pre-mount restoration (zero high-contrast flash)
     writeCachedAccessibility({ highContrast: true, reducedMotion: true }, memStorage);
@@ -320,7 +320,7 @@ describe('@ucs/design-system — Daylight Studio Light / Dark / System Theme (UC
       highContrast: true,
       reducedMotion: true,
     });
-    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('light');
+    expect(applyInitialCachedTheme(fakeDoc, memStorage)).toBe('dark');
     expect(fakeDoc.documentElement.dataset['contrast']).toBe('high');
     expect(fakeDoc.documentElement.dataset['reducedMotion']).toBe('true');
 
@@ -346,7 +346,7 @@ describe('@ucs/design-system — Daylight Studio Light / Dark / System Theme (UC
       highContrast: false,
       reducedMotion: false,
     });
-    expect(applyInitialCachedTheme(fakeDoc, throwingStorage)).toBe('light');
+    expect(applyInitialCachedTheme(fakeDoc, throwingStorage)).toBe('dark');
     expect(fakeDoc.documentElement.dataset['contrast']).toBe('normal');
     expect(fakeDoc.documentElement.dataset['reducedMotion']).toBe('false');
   });

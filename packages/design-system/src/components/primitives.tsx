@@ -94,6 +94,7 @@ export interface DialogProps {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
+  footer?: React.ReactNode;
   testId?: string;
 }
 
@@ -102,6 +103,7 @@ export function Dialog({
   title,
   onClose,
   children,
+  footer,
   testId,
 }: DialogProps): React.ReactElement | null {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -147,7 +149,8 @@ export function Dialog({
             ✕
           </Button>
         </div>
-        {children}
+        <div className="ucs-dialog__body">{children}</div>
+        {footer ? <div className="ucs-dialog__footer">{footer}</div> : null}
       </div>
     </div>
   );

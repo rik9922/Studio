@@ -6,7 +6,13 @@ import type {
   ManuscriptNode,
   ProjectManifest,
 } from '@ucs/contracts';
-import { escapeHtml, escapeXml, sanitizeLinkHref } from '@ucs/domain';
+import {
+  computeLinkedTextFlows,
+  escapeHtml,
+  escapeXml,
+  sanitizeLinkHref,
+  stripUnacceptedSuggestions,
+} from '@ucs/domain';
 import { renderManuscriptToPagedHtml, TRIM_DIMENSIONS, type EpubAssetFile } from './publishing.js';
 import { inspectFileMetadata } from './image-meta.js';
 import { createZipBuffer, readZipBuffer, type ZipInputEntry } from './zip.js';
@@ -167,7 +173,8 @@ export function renderManuscriptToMarkdown(params: {
   manifest: ProjectManifest;
   profile: EditionProfile;
 }): string {
-  const { doc, documentTitle, manifest, profile } = params;
+  const { doc: rawDoc, documentTitle, manifest, profile } = params;
+  const doc = stripUnacceptedSuggestions(rawDoc);
   const frontmatter = [
     '---',
     `title: "${manifest.title.replace(/"/g, '\\"')}"`,
@@ -382,7 +389,8 @@ export function buildDocxArchive(params: {
   assets: EpubAssetFile[];
   profile?: EditionProfile;
 }): Buffer {
-  const { doc, documentTitle, manifest, assets, profile } = params;
+  const { doc: rawDoc, documentTitle, manifest, assets, profile } = params;
+  const doc = stripUnacceptedSuggestions(rawDoc);
   const entries: ZipInputEntry[] = [];
   const assetRelIds = new Map<string, string>();
   const assetDims = new Map<string, { width: number; height: number }>();
@@ -393,13 +401,31 @@ export function buildDocxArchive(params: {
 
   assets.forEach((asset, idx) => {
     const relId = `rIdImg${idx + 1}`;
-    const ext = asset.fileName.includes('.') ? asset.fileName.split('.').pop()! : 'png';
+    const usePngFallback =
+      asset.mimeType === 'image/svg+xml' &&
+      Boolean(asset.pngFallbackData && asset.pngFallbackData.length > 0);
+    const effectiveData = usePngFallback ? asset.pngFallbackData! : asset.data;
+    const rawExt = asset.fileName.includes('.') ? asset.fileName.split('.').pop()! : '';
+    const ext = usePngFallback
+      ? 'png'
+      : rawExt.trim().toLowerCase() ||
+        (asset.mimeType === 'image/svg+xml'
+          ? 'svg'
+          : asset.mimeType === 'image/jpeg'
+            ? 'jpg'
+            : asset.mimeType === 'image/webp'
+              ? 'webp'
+              : asset.mimeType === 'image/gif'
+                ? 'gif'
+                : 'png');
     const mediaPath = `media/asset-${idx + 1}.${ext}`;
     assetRelIds.set(asset.assetId, relId);
-    if (asset.width && asset.height) {
-      assetDims.set(asset.assetId, { width: asset.width, height: asset.height });
+    const w = usePngFallback ? (asset.pngFallbackWidth ?? asset.width) : asset.width;
+    const h = usePngFallback ? (asset.pngFallbackHeight ?? asset.height) : asset.height;
+    if (w && h) {
+      assetDims.set(asset.assetId, { width: w, height: h });
     } else {
-      const detected = inspectFileMetadata(asset.fileName, asset.data);
+      const detected = inspectFileMetadata(`asset.${ext}`, effectiveData);
       if (detected.width && detected.height) {
         assetDims.set(asset.assetId, { width: detected.width, height: detected.height });
       }
@@ -407,7 +433,7 @@ export function buildDocxArchive(params: {
     relsLines.push(
       `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${mediaPath}"/>`,
     );
-    entries.push({ name: `word/${mediaPath}`, data: asset.data });
+    entries.push({ name: `word/${mediaPath}`, data: effectiveData });
   });
 
   const ctx: DocxRenderContext = {
@@ -498,6 +524,8 @@ export function buildDocxArchive(params: {
   <Default Extension="jpg" ContentType="image/jpeg"/>
   <Default Extension="jpeg" ContentType="image/jpeg"/>
   <Default Extension="webp" ContentType="image/webp"/>
+  <Default Extension="gif" ContentType="image/gif"/>
+  <Default Extension="svg" ContentType="image/svg+xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
@@ -539,6 +567,30 @@ export function validateDocxArchive(docxBuffer: Buffer): ExportValidationReport 
   }
 
   const docXml = byName.get('word/document.xml')?.toString('utf8') ?? '';
+  const contentTypesXml = byName.get('[Content_Types].xml')?.toString('utf8') ?? '';
+
+  // Parse declared <Default Extension="..." ContentType="..."/> entries dynamically
+  const declaredDefaultTypes = new Map<string, string>();
+  const defaultTypeRe = /<Default\b[^>]*\bExtension="([^"]+)"[^>]*\bContentType="([^"]+)"/gi;
+  const defaultTypeReRev = /<Default\b[^>]*\bContentType="([^"]+)"[^>]*\bExtension="([^"]+)"/gi;
+  let dm: RegExpExecArray | null;
+  while ((dm = defaultTypeRe.exec(contentTypesXml)) !== null) {
+    declaredDefaultTypes.set(dm[1]!.toLowerCase(), dm[2]!);
+  }
+  while ((dm = defaultTypeReRev.exec(contentTypesXml)) !== null) {
+    declaredDefaultTypes.set(dm[2]!.toLowerCase(), dm[1]!);
+  }
+
+  const mediaFiles = Array.from(byName.keys()).filter((name) => name.startsWith('word/media/'));
+  const missingMediaExtensions: string[] = [];
+  for (const mediaName of mediaFiles) {
+    const base = mediaName.slice('word/media/'.length);
+    const ext = base.includes('.') ? base.split('.').pop()!.toLowerCase() : '';
+    if (!ext || !declaredDefaultTypes.get(ext)) {
+      missingMediaExtensions.push(ext ? `.${ext} (${mediaName})` : `(no extension: ${mediaName})`);
+    }
+  }
+
   const checks = [
     {
       name: 'docx.zipContainer',
@@ -549,6 +601,14 @@ export function validateDocxArchive(docxBuffer: Buffer): ExportValidationReport 
       name: 'docx.contentTypes',
       passed: byName.has('[Content_Types].xml') && byName.has('_rels/.rels'),
       detail: 'OpenXML package descriptors ([Content_Types].xml and _rels/.rels) present',
+    },
+    {
+      name: 'docx.mediaContentTypes',
+      passed: missingMediaExtensions.length === 0,
+      detail:
+        missingMediaExtensions.length === 0
+          ? `All ${mediaFiles.length} embedded media asset(s) have declared [Content_Types].xml MIME mappings`
+          : `Missing [Content_Types].xml Default Extension mapping for: ${missingMediaExtensions.join(', ')}`,
     },
     {
       name: 'docx.documentXml',
@@ -589,6 +649,7 @@ export function renderCompositionPagesToHtml(params: {
   assetDataUrls: Map<string, string>;
 }): string {
   const { pages, manifest, assetDataUrls } = params;
+  const linkedFlows = computeLinkedTextFlows(pages);
   const firstPage = pages[0];
   const widthMm = firstPage?.widthMm ?? 152.4;
   const heightMm = firstPage?.heightMm ?? 228.6;
@@ -641,8 +702,14 @@ export function renderCompositionPagesToHtml(params: {
 
           const font = compositionFontStack(frame.fontFamily);
           const align = frame.textAlign ?? 'left';
-          const textStyle = `${baseStyle};font-family:${font};font-size:${frame.fontSizePt}pt;text-align:${align};line-height:1.38;column-count:${frame.columns};column-gap:4mm;white-space:pre-wrap;padding:1mm;`;
-          return `<div style="${textStyle}">${escapeHtml(frame.textContent ?? '')}</div>`;
+          const hyphenCss =
+            align === 'justify'
+              ? 'hyphens:auto;-webkit-hyphens:auto;overflow-wrap:break-word;'
+              : '';
+          const textStyle = `${baseStyle};font-family:${font};font-size:${frame.fontSizePt}pt;text-align:${align};${hyphenCss}line-height:1.38;column-count:${frame.columns};column-gap:4mm;white-space:pre-wrap;padding:1mm;`;
+          const flowedText =
+            linkedFlows.displayedTextByFrameId.get(frame.id) ?? frame.textContent ?? '';
+          return `<div style="${textStyle}">${escapeHtml(flowedText)}</div>`;
         })
         .join('\n');
 

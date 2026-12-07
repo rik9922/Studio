@@ -312,3 +312,67 @@ export const ReviewSetGateStagePayloadSchema = z
     notes: z.string().trim().max(2000).nullable().optional(),
   })
   .strict();
+
+// ============================================================================
+// Stage P2: BibTeX/RIS/DOI Import + Project Codex Contracts
+// ============================================================================
+
+export const ResearchImportFormatSchema = z.enum(['bibtex', 'ris', 'doi']);
+export type ResearchImportFormat = z.infer<typeof ResearchImportFormatSchema>;
+
+export const ResearchImportTextPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    format: ResearchImportFormatSchema,
+    rawText: z.string().trim().min(1).max(200_000),
+  })
+  .strict();
+
+export const ResearchImportTextResultSchema = z.object({
+  importedCount: z.number().int().nonnegative(),
+  skippedDuplicates: z.number().int().nonnegative(),
+  sources: z.array(ResearchSourceSchema),
+});
+export type ResearchImportTextResult = z.infer<typeof ResearchImportTextResultSchema>;
+
+export const CodexEntryKindSchema = z.enum(['character', 'location', 'term']);
+export type CodexEntryKind = z.infer<typeof CodexEntryKindSchema>;
+
+export const CodexEntrySchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  kind: CodexEntryKindSchema,
+  name: z.string().min(1).max(160),
+  aliases: z.array(z.string().min(1).max(120)).max(24),
+  summary: z.string().max(1000),
+  notes: z.string().max(8000),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type CodexEntry = z.infer<typeof CodexEntrySchema>;
+
+export const CodexListPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    kind: CodexEntryKindSchema.optional(),
+  })
+  .strict();
+
+export const CodexUpsertPayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    id: z.string().min(1).max(128).optional(),
+    kind: CodexEntryKindSchema,
+    name: z.string().trim().min(1).max(160),
+    aliases: z.array(z.string().trim().min(1).max(120)).max(24).default([]),
+    summary: z.string().trim().max(1000).default(''),
+    notes: z.string().trim().max(8000).default(''),
+  })
+  .strict();
+
+export const CodexDeletePayloadSchema = z
+  .object({
+    projectId: z.string().min(1).max(128),
+    entryId: z.string().min(1).max(128),
+  })
+  .strict();

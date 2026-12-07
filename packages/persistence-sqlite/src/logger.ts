@@ -31,15 +31,54 @@ const REDACTED_KEYS = new Set([
   'authorization',
   'apikey',
   'api_key',
+  'secretvalue',
+  'bearer',
+  'authheader',
+  'prompt',
+  'messages',
+  'key',
+  'x-api-key',
+  'originaltext',
+  'proposedtext',
   'cookie',
 ]);
 
-function redactStringPath(raw: string): string {
-  const home = os.homedir();
-  if (home && raw.startsWith(home)) {
-    return `<HOME>${raw.slice(home.length)}`;
+const SECRET_REGEX_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /(?<![A-Za-z0-9])sk-or-v1-[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g,
+    replacement: '[REDACTED:OPENROUTER_KEY]',
+  },
+  {
+    pattern: /(?<![A-Za-z0-9])gsk_[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g,
+    replacement: '[REDACTED:GROQ_KEY]',
+  },
+  {
+    pattern: /(?<![A-Za-z0-9])jina_[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g,
+    replacement: '[REDACTED:JINA_KEY]',
+  },
+  {
+    pattern: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g,
+    replacement: '[REDACTED:API_KEY]',
+  },
+  { pattern: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, replacement: '$1[REDACTED]' },
+  { pattern: /\b(x-api-key\s*[:=]\s*)\S+/gi, replacement: '$1[REDACTED]' },
+];
+
+export function scrubSecretsFromText(raw: string): string {
+  let out = raw;
+  for (const { pattern, replacement } of SECRET_REGEX_PATTERNS) {
+    out = out.replace(pattern, replacement);
   }
-  return raw;
+  return out;
+}
+
+function redactStringPath(raw: string): string {
+  const scrubbed = scrubSecretsFromText(raw);
+  const home = os.homedir();
+  if (home && scrubbed.startsWith(home)) {
+    return `<HOME>${scrubbed.slice(home.length)}`;
+  }
+  return scrubbed;
 }
 
 function redactValue(value: unknown): unknown {

@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   attachWindowSecurityGuards,
   buildContentSecurityPolicy,
+  buildPdfRendererContentSecurityPolicy,
   getHardenedWebPreferences,
   isAllowedAppUrl,
 } from '../../src/main/security.js';
+import { buildContextMenuTemplate } from '../../src/main/context-menu.js';
 
 describe('@ucs/desktop security hardening (§9.1)', () => {
   it('enforces strict Electron WebPreferences', () => {
@@ -71,5 +73,101 @@ describe('@ucs/desktop security hardening (§9.1)', () => {
     expect(isAllowedAppUrl('http://localhost:5173/index.html', 'http://localhost:5173')).toBe(true);
     expect(isAllowedAppUrl('http://localhost:5173.evil.com', 'http://localhost:5173')).toBe(false);
     expect(isAllowedAppUrl('https://evil.example.com')).toBe(false);
+  });
+
+  it('builds an isolated PDF renderer CSP allowing inline styles and data images with zero scripts/network', () => {
+    const pdfCsp = buildPdfRendererContentSecurityPolicy();
+    expect(pdfCsp).toContain("script-src 'none'");
+    expect(pdfCsp).toContain("connect-src 'none'");
+    expect(pdfCsp).toContain("object-src 'none'");
+    expect(pdfCsp).toContain("style-src 'self' 'unsafe-inline'");
+    expect(pdfCsp).toContain("img-src 'self' data:");
+  });
+
+  it('builds native context menu templates for spellcheck suggestions, Add to Dictionary, and Cut/Copy/Paste', () => {
+    const replaceMisspelling = vi.fn();
+    const addWordToSpellCheckerDictionary = vi.fn(() => true);
+    const webContents = {
+      replaceMisspelling,
+      session: { addWordToSpellCheckerDictionary },
+    };
+
+    const editTemplate = buildContextMenuTemplate(
+      {
+        isEditable: true,
+        misspelledWord: 'teh',
+        dictionarySuggestions: ['the', 'tea'],
+        selectionText: 'teh',
+        editFlags: {
+          canUndo: true,
+          canRedo: false,
+          canCut: true,
+          canCopy: true,
+          canPaste: true,
+          canDelete: true,
+          canSelectAll: true,
+          canEditRichly: true,
+        },
+      },
+      webContents,
+    );
+
+    const labels = editTemplate.map((item) => item.label ?? item.role ?? item.type);
+    expect(labels).toContain('the');
+    expect(labels).toContain('tea');
+    expect(labels).toContain('Add to Dictionary');
+    expect(labels).toContain('cut');
+    expect(labels).toContain('copy');
+    expect(labels).toContain('paste');
+
+    const suggestionItem = editTemplate.find((item) => item.label === 'the');
+    suggestionItem?.click?.(undefined as never, undefined as never, undefined as never);
+    expect(replaceMisspelling).toHaveBeenCalledWith('the');
+
+    const addDictItem = editTemplate.find((item) => item.label === 'Add to Dictionary');
+    addDictItem?.click?.(undefined as never, undefined as never, undefined as never);
+    expect(addWordToSpellCheckerDictionary).toHaveBeenCalledWith('teh');
+
+    const nonEditableSelected = buildContextMenuTemplate(
+      {
+        isEditable: false,
+        misspelledWord: '',
+        dictionarySuggestions: [],
+        selectionText: 'Selected prose',
+        editFlags: {
+          canUndo: false,
+          canRedo: false,
+          canCut: false,
+          canCopy: true,
+          canPaste: false,
+          canDelete: false,
+          canSelectAll: true,
+          canEditRichly: false,
+        },
+      },
+      webContents,
+    );
+    expect(nonEditableSelected.map((i) => i.role)).toEqual(['copy', 'selectAll']);
+
+    const emptyContext = buildContextMenuTemplate(
+      {
+        isEditable: false,
+        misspelledWord: '',
+        dictionarySuggestions: [],
+        selectionText: '   ',
+        editFlags: {
+          canUndo: false,
+          canRedo: false,
+          canCut: false,
+          canCopy: false,
+          canPaste: false,
+          canDelete: false,
+          canSelectAll: false,
+          canEditRichly: false,
+        },
+      },
+      webContents,
+    );
+    expect(emptyContext).toEqual([]);
   });
 });

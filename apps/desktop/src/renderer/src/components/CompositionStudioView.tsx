@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   AssetRecord,
   CompositionFrame,
@@ -11,7 +12,12 @@ import type {
   CompositionPreflightReport,
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
-import { computeSmartSnapGuides, snapMmToGrid, type SmartSnapGuide } from '@ucs/domain';
+import {
+  computeLinkedTextFlows,
+  computeSmartSnapGuides,
+  snapMmToGrid,
+  type SmartSnapGuide,
+} from '@ucs/domain';
 import {
   AlignCenterHorizontal,
   AlignEndHorizontal,
@@ -36,6 +42,7 @@ import { invokeCommand } from '../ipc-client.js';
 interface CompositionStudioViewProps {
   projectId: string;
   readOnly: boolean;
+  inspectorPortalTarget?: HTMLElement | null;
 }
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -88,6 +95,7 @@ function createTempFrame(
       opacity: 1,
       rotationDeg: 0,
       imageFit: 'cover',
+      linkedNextFrameId: null,
     };
   }
 
@@ -114,6 +122,7 @@ function createTempFrame(
       opacity: 1,
       rotationDeg: 0,
       imageFit: 'cover',
+      linkedNextFrameId: null,
     };
   }
 
@@ -140,6 +149,7 @@ function createTempFrame(
       opacity: 1,
       rotationDeg: 0,
       imageFit: 'cover',
+      linkedNextFrameId: null,
     };
   }
 
@@ -166,6 +176,7 @@ function createTempFrame(
     opacity: 1,
     rotationDeg: 0,
     imageFit: 'cover',
+    linkedNextFrameId: null,
   };
 }
 
@@ -183,6 +194,7 @@ const HANDLE_STYLES: Record<ResizeHandle, React.CSSProperties> = {
 export function CompositionStudioView({
   projectId,
   readOnly,
+  inspectorPortalTarget,
 }: CompositionStudioViewProps): React.ReactElement {
   const [pages, setPages] = useState<CompositionPage[]>([]);
   const [masterPages, setMasterPages] = useState<CompositionMasterPage[]>([]);
@@ -217,6 +229,7 @@ export function CompositionStudioView({
   } | null>(null);
 
   const pasteboardRef = useRef<HTMLDivElement | null>(null);
+  const pendingSelectFrameRef = useRef<{ frameId: string; editText?: boolean } | null>(null);
   const dragStateRef = useRef<
     | {
         mode: 'move' | 'resize';
@@ -337,12 +350,12 @@ export function CompositionStudioView({
     [pages, selectedPageId],
   );
 
-  // Non-passive wheel listener on pasteboard so mouse-wheel / trackpad zoom does not scroll parent container
+  // Non-passive wheel listener on pasteboard: Ctrl/Cmd+Wheel (and trackpad pinch) zooms; plain wheel/trackpad pans
   useEffect(() => {
     const el = pasteboardRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+      if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const delta = -e.deltaY * 0.0015;
         setZoom((prev) => Math.max(0.4, Math.min(2.4, Math.round((prev + delta) * 100) / 100)));
@@ -364,12 +377,19 @@ export function CompositionStudioView({
       setFramesDraft(activePage.frames);
       setHistoryPast([]);
       setHistoryFuture([]);
-      setSelectedFrameIds((prev) => {
-        const kept = prev.filter((id) => activePage.frames.some((f) => f.id === id));
-        if (kept.length > 0) return kept;
-        return activePage.frames[0] ? [activePage.frames[0].id] : [];
-      });
-      setEditingTextFrameId(null);
+      const pending = pendingSelectFrameRef.current;
+      pendingSelectFrameRef.current = null;
+      if (pending && activePage.frames.some((f) => f.id === pending.frameId)) {
+        setSelectedFrameIds([pending.frameId]);
+        setEditingTextFrameId(pending.editText ? pending.frameId : null);
+      } else {
+        setSelectedFrameIds((prev) => {
+          const kept = prev.filter((id) => activePage.frames.some((f) => f.id === id));
+          if (kept.length > 0) return kept;
+          return activePage.frames[0] ? [activePage.frames[0].id] : [];
+        });
+        setEditingTextFrameId(null);
+      }
       setDirty(false);
     } else {
       setFramesDraft([]);
@@ -380,6 +400,30 @@ export function CompositionStudioView({
       setDirty(false);
     }
   }, [activePage]);
+
+  const livePagesWithDraft = useMemo(
+    () =>
+      pages.map((p) => (activePage && p.id === activePage.id ? { ...p, frames: framesDraft } : p)),
+    [pages, activePage, framesDraft],
+  );
+  const linkedFlows = useMemo(
+    () => computeLinkedTextFlows(livePagesWithDraft),
+    [livePagesWithDraft],
+  );
+  const allTextFrameTargets = useMemo(() => {
+    const opts: Array<{ id: string; label: string }> = [];
+    for (const p of livePagesWithDraft) {
+      p.frames.forEach((f, idx) => {
+        if ((f.frameType === 'text' || f.frameType === 'caption') && f.id !== primarySelectedId) {
+          opts.push({
+            id: f.id,
+            label: `Page ${p.pageNumber} · Frame ${idx + 1} (${f.frameType})`,
+          });
+        }
+      });
+    }
+    return opts;
+  }, [livePagesWithDraft, primarySelectedId]);
 
   const selectedFrame = useMemo(
     () => framesDraft.find((f) => f.id === primarySelectedId) ?? null,
@@ -762,6 +806,7 @@ export function CompositionStudioView({
           opacity: typeof f.opacity === 'number' ? f.opacity : 1,
           rotationDeg: typeof f.rotationDeg === 'number' ? f.rotationDeg : 0,
           imageFit: f.imageFit ?? 'cover',
+          linkedNextFrameId: f.linkedNextFrameId ?? null,
         })),
       });
       setFramesDraft(updated.frames);
@@ -874,43 +919,480 @@ export function CompositionStudioView({
 
   const isPanningMode = spacePressed || panToolActive;
 
+  const activateFacingFrame = async (targetPageId: string, frameId: string, editText = false) => {
+    if (dirty && activePage && !readOnly) {
+      await handleSaveFrames();
+    }
+    pendingSelectFrameRef.current = { frameId, editText };
+    setSelectedPageId(targetPageId);
+  };
+
+  const inspectorPanelNode = activePage ? (
+    <div className="studio-stack" style={{ gap: '12px' }}>
+      <div
+        className="studio-card studio-stack"
+        style={{ gap: '8px' }}
+        data-testid="comp-layers-panel"
+      >
+        <strong>
+          Page {activePage.pageNumber} Layers ({framesDraft.length})
+        </strong>
+        {framesDraft.length === 0 ? (
+          <span style={{ fontSize: '0.8125rem', color: 'var(--ucs-color-text-secondary)' }}>
+            No frames on this page yet.
+          </span>
+        ) : (
+          framesDraft.map((frame, idx) => (
+            <div
+              key={frame.id}
+              className="studio-row"
+              style={{
+                justifyContent: 'space-between',
+                padding: '4px 6px',
+                borderRadius: '6px',
+                background: selectedFrameIds.includes(frame.id)
+                  ? 'var(--ucs-color-accent-primary-soft)'
+                  : undefined,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedFrameIds([frame.id])}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontSize: '0.8125rem',
+                  fontWeight: selectedFrameIds.includes(frame.id) ? 700 : 500,
+                }}
+              >
+                {idx + 1}. {frame.frameType.toUpperCase()}
+                {frame.linkedNextFrameId ? ' ↳' : ''}
+              </button>
+              {!readOnly ? (
+                <div className="studio-row" style={{ gap: '4px' }}>
+                  <Button size="sm" variant="ghost" onClick={() => moveLayer(frame.id, -1)}>
+                    ↑
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => moveLayer(frame.id, 1)}>
+                    ↓
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      commitFramesDraft((prev) =>
+                        prev.map((f) => (f.id === frame.id ? { ...f, locked: !f.locked } : f)),
+                      )
+                    }
+                  >
+                    {frame.locked ? 'Unlock' : 'Lock'}
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={() => deleteFrame(frame.id)}>
+                    ×
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ))
+        )}
+      </div>
+
+      {selectedFrame ? (
+        <div
+          className="studio-card studio-stack"
+          style={{ gap: '8px' }}
+          data-testid="comp-frame-inspector"
+        >
+          <strong>Frame Properties ({selectedFrame.frameType})</strong>
+          <div className="studio-grid-2">
+            <div className="ucs-field">
+              <label htmlFor="cf-x" className="ucs-field__label">
+                X (mm)
+              </label>
+              <input
+                id="cf-x"
+                type="number"
+                step="0.5"
+                className="ucs-input"
+                value={selectedFrame.xMm}
+                disabled={readOnly || selectedFrame.locked}
+                onChange={(e) => updateSelectedFrame({ xMm: Number(e.target.value) })}
+              />
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="cf-y" className="ucs-field__label">
+                Y (mm)
+              </label>
+              <input
+                id="cf-y"
+                type="number"
+                step="0.5"
+                className="ucs-input"
+                value={selectedFrame.yMm}
+                disabled={readOnly || selectedFrame.locked}
+                onChange={(e) => updateSelectedFrame({ yMm: Number(e.target.value) })}
+              />
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="cf-w" className="ucs-field__label">
+                W (mm)
+              </label>
+              <input
+                id="cf-w"
+                type="number"
+                min={5}
+                step="0.5"
+                className="ucs-input"
+                value={selectedFrame.widthMm}
+                disabled={readOnly || selectedFrame.locked}
+                onChange={(e) => updateSelectedFrame({ widthMm: Number(e.target.value) })}
+              />
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="cf-h" className="ucs-field__label">
+                H (mm)
+              </label>
+              <input
+                id="cf-h"
+                type="number"
+                min={5}
+                step="0.5"
+                className="ucs-input"
+                value={selectedFrame.heightMm}
+                disabled={readOnly || selectedFrame.locked}
+                onChange={(e) => updateSelectedFrame({ heightMm: Number(e.target.value) })}
+              />
+            </div>
+          </div>
+
+          <div className="studio-grid-2">
+            <div className="ucs-field">
+              <label htmlFor="cf-opacity" className="ucs-field__label">
+                Opacity ({Math.round((selectedFrame.opacity ?? 1) * 100)}%)
+              </label>
+              <input
+                id="cf-opacity"
+                data-testid="comp-inspector-opacity"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={selectedFrame.opacity ?? 1}
+                disabled={readOnly}
+                onChange={(e) =>
+                  updateSelectedFrame({
+                    opacity: Math.max(0, Math.min(1, Number(e.target.value))),
+                  })
+                }
+              />
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="cf-rot" className="ucs-field__label">
+                Rotation (°)
+              </label>
+              <input
+                id="cf-rot"
+                data-testid="comp-inspector-rotation"
+                type="number"
+                min={-180}
+                max={180}
+                step={1}
+                className="ucs-input"
+                value={selectedFrame.rotationDeg ?? 0}
+                disabled={readOnly}
+                onChange={(e) =>
+                  updateSelectedFrame({
+                    rotationDeg: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="studio-grid-2">
+            <div className="ucs-field">
+              <label htmlFor="cf-fill" className="ucs-field__label">
+                Fill
+              </label>
+              <div className="studio-row" style={{ gap: '4px' }}>
+                <input
+                  id="cf-fill"
+                  className="ucs-input"
+                  style={{ flex: 1 }}
+                  placeholder="None"
+                  value={selectedFrame.fillColor ?? ''}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    updateSelectedFrame({ fillColor: e.target.value.trim() || null })
+                  }
+                />
+                {selectedFrame.fillColor && !readOnly ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => updateSelectedFrame({ fillColor: null })}
+                  >
+                    ×
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <div className="ucs-field">
+              <label htmlFor="cf-stroke" className="ucs-field__label">
+                Border
+              </label>
+              <div className="studio-row" style={{ gap: '4px' }}>
+                <input
+                  id="cf-stroke"
+                  data-testid="comp-inspector-stroke"
+                  className="ucs-input"
+                  style={{ flex: 1 }}
+                  placeholder="None"
+                  value={selectedFrame.strokeColor ?? ''}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    updateSelectedFrame({ strokeColor: e.target.value.trim() || null })
+                  }
+                />
+                {selectedFrame.strokeColor && !readOnly ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => updateSelectedFrame({ strokeColor: null })}
+                  >
+                    ×
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {selectedFrame.frameType === 'image' ? (
+            <>
+              <div className="ucs-field">
+                <label htmlFor="cf-asset" className="ucs-field__label">
+                  Linked Asset
+                </label>
+                <select
+                  id="cf-asset"
+                  className="ucs-select"
+                  value={selectedFrame.assetId ?? ''}
+                  disabled={readOnly}
+                  onChange={(e) => updateSelectedFrame({ assetId: e.target.value || null })}
+                >
+                  <option value="">None (placeholder)</option>
+                  {assets.map((asset) => (
+                    <option key={asset.id} value={asset.id}>
+                      {asset.originalName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="ucs-field">
+                <label htmlFor="cf-fit" className="ucs-field__label">
+                  Image Fit
+                </label>
+                <select
+                  id="cf-fit"
+                  data-testid="comp-inspector-image-fit"
+                  className="ucs-select"
+                  value={selectedFrame.imageFit ?? 'cover'}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    updateSelectedFrame({
+                      imageFit: e.target.value as CompositionFrameImageFit,
+                    })
+                  }
+                >
+                  <option value="cover">Cover (Fill Frame)</option>
+                  <option value="contain">Contain (Show Full Image)</option>
+                  <option value="fill">Stretch to Fill</option>
+                </select>
+              </div>
+            </>
+          ) : null}
+
+          {selectedFrame.frameType === 'text' || selectedFrame.frameType === 'caption' ? (
+            <>
+              <div className="studio-grid-2">
+                <div className="ucs-field">
+                  <label htmlFor="cf-font-family" className="ucs-field__label">
+                    Font Family
+                  </label>
+                  <select
+                    id="cf-font-family"
+                    data-testid="comp-inspector-font-family"
+                    className="ucs-select"
+                    value={selectedFrame.fontFamily ?? 'serif'}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      updateSelectedFrame({
+                        fontFamily: e.target.value as CompositionFrameFontFamily,
+                      })
+                    }
+                  >
+                    <option value="serif">Book Serif</option>
+                    <option value="sans">Clean Sans</option>
+                    <option value="mono">Monospace</option>
+                  </select>
+                </div>
+                <div className="ucs-field">
+                  <label htmlFor="cf-text-align" className="ucs-field__label">
+                    Alignment
+                  </label>
+                  <select
+                    id="cf-text-align"
+                    data-testid="comp-inspector-text-align"
+                    className="ucs-select"
+                    value={selectedFrame.textAlign ?? 'left'}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      updateSelectedFrame({
+                        textAlign: e.target.value as CompositionFrameTextAlign,
+                      })
+                    }
+                  >
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                    <option value="justify">Justify</option>
+                  </select>
+                </div>
+              </div>
+              <div className="studio-grid-2">
+                <div className="ucs-field">
+                  <label htmlFor="cf-cols" className="ucs-field__label">
+                    Columns
+                  </label>
+                  <input
+                    id="cf-cols"
+                    type="number"
+                    min={1}
+                    max={6}
+                    className="ucs-input"
+                    value={selectedFrame.columns}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      updateSelectedFrame({
+                        columns: Math.max(1, Math.min(6, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                </div>
+                <div className="ucs-field">
+                  <label htmlFor="cf-pt" className="ucs-field__label">
+                    Font (pt)
+                  </label>
+                  <input
+                    id="cf-pt"
+                    type="number"
+                    min={6}
+                    max={96}
+                    className="ucs-input"
+                    value={selectedFrame.fontSizePt}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      updateSelectedFrame({
+                        fontSizePt: Math.max(6, Math.min(96, Number(e.target.value) || 11)),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+              <div className="ucs-field">
+                <label htmlFor="cf-link-next" className="ucs-field__label">
+                  Flow Overflow To Frame (Thread)
+                </label>
+                <select
+                  id="cf-link-next"
+                  data-testid="comp-inspector-link-next"
+                  className="ucs-select"
+                  value={selectedFrame.linkedNextFrameId ?? ''}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    updateSelectedFrame({ linkedNextFrameId: e.target.value || null })
+                  }
+                >
+                  <option value="">None (unlinked)</option>
+                  {allTextFrameTargets.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="ucs-field">
+                <label htmlFor="cf-text" className="ucs-field__label">
+                  Frame Text
+                </label>
+                <textarea
+                  id="cf-text"
+                  data-testid="comp-inspector-text-input"
+                  className="ucs-textarea"
+                  rows={4}
+                  value={selectedFrame.textContent ?? ''}
+                  disabled={readOnly}
+                  onChange={(e) => updateSelectedFrame({ textContent: e.target.value })}
+                />
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  ) : (
+    <div
+      className="studio-card studio-stack"
+      style={{ gap: '6px' }}
+      data-testid="comp-layers-panel"
+    >
+      <strong>Layout Inspector</strong>
+      <span style={{ fontSize: '0.8125rem', color: 'var(--ucs-color-text-secondary)' }}>
+        Add or select a composition page to inspect layers, threading, and frame geometry.
+      </span>
+    </div>
+  );
+
   return (
-    <div className="studio-stack" data-testid="composition-studio-view">
-      <div className="studio-row" style={{ justifyContent: 'space-between' }}>
-        <div>
-          <h1 className="studio-hero__title">Composition Studio</h1>
-          <p className="studio-hero__lead">
-            Interactive page layout studio with millimeter rulers, precision guides, reusable master
-            pages, facing spreads, and composed PDF export.
-          </p>
+    <div className="studio-stack comp-studio-root" data-testid="composition-studio-view">
+      <div className="studio-row comp-header-bar" style={{ justifyContent: 'space-between' }}>
+        <div className="studio-row" style={{ gap: '8px' }}>
+          <strong style={{ fontSize: '1rem' }}>Layout Studio</strong>
+          <Badge tone="neutral">{pages.length} pages</Badge>
         </div>
 
-        <div className="studio-row">
+        <div className="studio-row" style={{ gap: '6px' }}>
           {!readOnly ? (
             <Button
+              size="sm"
               variant="primary"
               onClick={() => void handleCreatePage()}
               disabled={busy}
               data-testid="comp-create-page-btn"
             >
-              <Plus size={14} strokeWidth={2} style={{ marginRight: 4 }} />
+              <Plus size={13} strokeWidth={2} style={{ marginRight: 4 }} />
               Add Page
             </Button>
           ) : null}
           <Button
+            size="sm"
             onClick={() => void handleRunPreflight()}
             disabled={busy || pages.length === 0}
             data-testid="comp-preflight-btn"
           >
-            <ShieldCheck size={14} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            <ShieldCheck size={13} strokeWidth={1.75} style={{ marginRight: 4 }} />
             Preflight
           </Button>
           <Button
+            size="sm"
             onClick={() => void handleExportComposedPdf()}
             disabled={busy || pages.length === 0}
             data-testid="comp-export-pdf-btn"
           >
-            <FileDown size={14} strokeWidth={1.75} style={{ marginRight: 4 }} />
+            <FileDown size={13} strokeWidth={1.75} style={{ marginRight: 4 }} />
             Export Composed PDF
           </Button>
         </div>
@@ -1138,6 +1620,7 @@ export function CompositionStudioView({
                   type="checkbox"
                   checked={spreadView}
                   onChange={(e) => setSpreadView(e.target.checked)}
+                  data-testid="comp-spread-toggle"
                 />
                 Spread
               </label>
@@ -1253,27 +1736,16 @@ export function CompositionStudioView({
           ) : null}
 
           <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(440px, 1fr) 310px',
-              gap: '16px',
-              alignItems: 'start',
-            }}
+            className={
+              inspectorPortalTarget !== undefined ? 'comp-workspace-unified' : 'comp-workspace-grid'
+            }
           >
-            {/* Full-Bleed DTP Pasteboard Viewport with Wheel Zoom & Space/Drag Pan */}
+            {/* Full-Bleed DTP Pasteboard Viewport with Overflow Panning & Ctrl/Cmd+Wheel Zoom */}
             <div
               ref={pasteboardRef}
               className="studio-card comp-pasteboard"
               data-testid="comp-pasteboard-viewport"
               style={{
-                overflow: 'hidden',
-                minHeight: '620px',
-                padding: '24px',
-                background: 'var(--ucs-color-surface-subtle)',
-                display: 'flex',
-                justifyContent: 'center',
-                alignItems: 'flex-start',
-                position: 'relative',
                 cursor: isPanningMode ? 'grab' : 'default',
               }}
               onPointerDown={(e) => {
@@ -1299,6 +1771,7 @@ export function CompositionStudioView({
                 style={{
                   display: 'flex',
                   gap: '18px',
+                  margin: '0 auto',
                   transform: `translate(${pan.x}px, ${pan.y}px)`,
                   transformOrigin: 'top center',
                   pointerEvents: isPanningMode ? 'none' : 'auto',
@@ -1565,14 +2038,58 @@ export function CompositionStudioView({
                                   lineHeight: 1.35,
                                   fontFamily: fontFamilyCss(frame.fontFamily),
                                   textAlign: frame.textAlign ?? 'left',
+                                  hyphens: frame.textAlign === 'justify' ? 'auto' : undefined,
                                   columnCount: frame.columns,
                                   columnGap: '10px',
                                   whiteSpace: 'pre-wrap',
                                 }}
                               >
-                                {frame.textContent ?? ''}
+                                {linkedFlows.displayedTextByFrameId.get(frame.id) ??
+                                  frame.textContent ??
+                                  ''}
                               </div>
                             )}
+
+                            {frame.linkedNextFrameId ? (
+                              <span
+                                data-testid={`comp-frame-linked-${idx}`}
+                                title="Linked to next text frame"
+                                style={{
+                                  position: 'absolute',
+                                  right: 3,
+                                  top: 2,
+                                  fontSize: '0.6875rem',
+                                  padding: '0 4px',
+                                  borderRadius: '4px',
+                                  background: 'var(--ucs-color-accent-primary)',
+                                  color: '#ffffff',
+                                  pointerEvents: 'none',
+                                }}
+                              >
+                                ↳
+                              </span>
+                            ) : null}
+
+                            {linkedFlows.overflowingFrameIds.has(frame.id) ? (
+                              <span
+                                data-testid={`comp-frame-overflow-${idx}`}
+                                title="Text overflows frame — link another frame or resize"
+                                style={{
+                                  position: 'absolute',
+                                  right: 3,
+                                  bottom: 2,
+                                  fontSize: '0.6875rem',
+                                  fontWeight: 700,
+                                  padding: '0 4px',
+                                  borderRadius: '4px',
+                                  background: 'var(--ucs-color-danger)',
+                                  color: '#ffffff',
+                                  pointerEvents: 'none',
+                                }}
+                              >
+                                +
+                              </span>
+                            ) : null}
 
                             {isPrimary && !readOnly && !frame.locked && !isEditingText
                               ? (Object.keys(HANDLE_STYLES) as ResizeHandle[]).map((handle) => (
@@ -1620,22 +2137,27 @@ export function CompositionStudioView({
 
                 {facingPage ? (
                   <div
+                    data-testid="comp-facing-sheet"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedPageId(facingPage.id);
+                      if (facingPage.frames[0]) {
+                        void activateFacingFrame(facingPage.id, facingPage.frames[0].id);
+                      } else {
+                        setSelectedPageId(facingPage.id);
+                      }
                     }}
-                    title="Click to edit facing page"
+                    title={`Page ${facingPage.pageNumber} — 1:1 Editable Facing Spread`}
                     style={{
                       marginTop: '18px',
                       position: 'relative',
-                      width: `${facingPage.widthMm * scale * 0.72}px`,
-                      height: `${facingPage.heightMm * scale * 0.72}px`,
+                      width: `${facingPage.widthMm * scale}px`,
+                      height: `${facingPage.heightMm * scale}px`,
                       background: '#ffffff',
                       color: '#111827',
-                      boxShadow: '0 6px 20px rgba(0,0,0,0.14)',
-                      opacity: 0.88,
+                      boxShadow: '0 10px 30px rgba(0,0,0,0.18)',
                       cursor: 'pointer',
                       flexShrink: 0,
+                      borderLeft: '1px solid #E2E8F0',
                     }}
                   >
                     <div
@@ -1645,44 +2167,63 @@ export function CompositionStudioView({
                         right: 8,
                         fontSize: '0.7rem',
                         color: '#6B7280',
+                        zIndex: 5,
                       }}
                     >
-                      Page {facingPage.pageNumber} (Click to Edit)
+                      Page {facingPage.pageNumber} (1:1 Facing)
                     </div>
                     {facingPage.frames
                       .filter((f) => f.visible)
                       .sort((a, b) => a.zIndex - b.zIndex)
-                      .map((ff) => {
+                      .map((ff, ffIdx) => {
                         const facingAssetUrl = ff.assetId ? assetUrls[ff.assetId] : undefined;
                         const ffOpacity = typeof ff.opacity === 'number' ? ff.opacity : 1;
                         const ffRot = typeof ff.rotationDeg === 'number' ? ff.rotationDeg : 0;
+                        const ffFlowedText =
+                          linkedFlows.displayedTextByFrameId.get(ff.id) ?? ff.textContent ?? '';
                         return (
                           <div
                             key={ff.id}
+                            data-testid={`comp-facing-frame-${ffIdx}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void activateFacingFrame(facingPage.id, ff.id, false);
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (
+                                !readOnly &&
+                                !ff.locked &&
+                                (ff.frameType === 'text' || ff.frameType === 'caption')
+                              ) {
+                                void activateFacingFrame(facingPage.id, ff.id, true);
+                              }
+                            }}
                             style={{
                               position: 'absolute',
-                              left: `${ff.xMm * scale * 0.72}px`,
-                              top: `${ff.yMm * scale * 0.72}px`,
-                              width: `${ff.widthMm * scale * 0.72}px`,
-                              height: `${ff.heightMm * scale * 0.72}px`,
-                              zIndex: ff.zIndex + 1,
+                              left: `${ff.xMm * scale}px`,
+                              top: `${ff.yMm * scale}px`,
+                              width: `${ff.widthMm * scale}px`,
+                              height: `${ff.heightMm * scale}px`,
+                              zIndex: ff.zIndex + 2,
                               opacity: ffOpacity,
                               transform: ffRot !== 0 ? `rotate(${ffRot}deg)` : undefined,
                               transformOrigin: 'center center',
-                              background: ff.fillColor ?? undefined,
+                              background: ff.fillColor ?? 'rgba(255,255,255,0.85)',
                               border: ff.strokeColor
                                 ? `1px solid ${ff.strokeColor}`
-                                : '1px solid #CBD5E1',
-                              fontSize: `${(ff.fontSizePt * zoom * 0.72 * 0.95).toFixed(1)}px`,
+                                : '1px dashed rgba(148,163,184,0.65)',
+                              fontSize: `${(ff.fontSizePt * zoom * 0.95).toFixed(1)}px`,
                               lineHeight: 1.35,
                               fontFamily: fontFamilyCss(ff.fontFamily),
                               textAlign: ff.textAlign ?? 'left',
+                              hyphens: ff.textAlign === 'justify' ? 'auto' : undefined,
                               columnCount: ff.columns,
-                              columnGap: '7px',
+                              columnGap: '10px',
                               whiteSpace: 'pre-wrap',
                               overflow: 'hidden',
                               boxSizing: 'border-box',
-                              padding: ff.frameType === 'image' || ff.frameType === 'shape' ? 0 : 2,
+                              padding: ff.frameType === 'image' || ff.frameType === 'shape' ? 0 : 4,
                             }}
                           >
                             {ff.frameType === 'image' && facingAssetUrl ? (
@@ -1698,7 +2239,7 @@ export function CompositionStudioView({
                                 draggable={false}
                               />
                             ) : ff.frameType === 'shape' ? null : (
-                              (ff.textContent ?? '')
+                              ffFlowedText
                             )}
                           </div>
                         );
@@ -1708,401 +2249,11 @@ export function CompositionStudioView({
               </div>
             </div>
 
-            {/* Right Sidebar: Layers & Expanded Selected Frame Inspector */}
-            <div className="studio-stack" style={{ gap: '12px' }}>
-              <div
-                className="studio-card studio-stack"
-                style={{ gap: '8px' }}
-                data-testid="comp-layers-panel"
-              >
-                <strong>Layers ({framesDraft.length})</strong>
-                {framesDraft.length === 0 ? (
-                  <span style={{ fontSize: '0.8125rem', color: 'var(--ucs-color-text-secondary)' }}>
-                    No frames on this page yet.
-                  </span>
-                ) : (
-                  framesDraft.map((frame, idx) => (
-                    <div
-                      key={frame.id}
-                      className="studio-row"
-                      style={{
-                        justifyContent: 'space-between',
-                        padding: '4px 6px',
-                        borderRadius: '6px',
-                        background: selectedFrameIds.includes(frame.id)
-                          ? 'var(--ucs-color-accent-primary-soft)'
-                          : undefined,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFrameIds([frame.id])}
-                        style={{
-                          border: 'none',
-                          background: 'transparent',
-                          color: 'inherit',
-                          cursor: 'pointer',
-                          textAlign: 'left',
-                          fontSize: '0.8125rem',
-                          fontWeight: selectedFrameIds.includes(frame.id) ? 700 : 500,
-                        }}
-                      >
-                        {idx + 1}. {frame.frameType.toUpperCase()}
-                      </button>
-                      {!readOnly ? (
-                        <div className="studio-row" style={{ gap: '4px' }}>
-                          <Button size="sm" variant="ghost" onClick={() => moveLayer(frame.id, -1)}>
-                            ↑
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => moveLayer(frame.id, 1)}>
-                            ↓
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              commitFramesDraft((prev) =>
-                                prev.map((f) =>
-                                  f.id === frame.id ? { ...f, locked: !f.locked } : f,
-                                ),
-                              )
-                            }
-                          >
-                            {frame.locked ? 'Unlock' : 'Lock'}
-                          </Button>
-                          <Button size="sm" variant="danger" onClick={() => deleteFrame(frame.id)}>
-                            ×
-                          </Button>
-                        </div>
-                      ) : null}
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {selectedFrame ? (
-                <div
-                  className="studio-card studio-stack"
-                  style={{ gap: '8px' }}
-                  data-testid="comp-frame-inspector"
-                >
-                  <strong>Frame Properties ({selectedFrame.frameType})</strong>
-                  <div className="studio-grid-2">
-                    <div className="ucs-field">
-                      <label htmlFor="cf-x" className="ucs-field__label">
-                        X (mm)
-                      </label>
-                      <input
-                        id="cf-x"
-                        type="number"
-                        step="0.5"
-                        className="ucs-input"
-                        value={selectedFrame.xMm}
-                        disabled={readOnly || selectedFrame.locked}
-                        onChange={(e) => updateSelectedFrame({ xMm: Number(e.target.value) })}
-                      />
-                    </div>
-                    <div className="ucs-field">
-                      <label htmlFor="cf-y" className="ucs-field__label">
-                        Y (mm)
-                      </label>
-                      <input
-                        id="cf-y"
-                        type="number"
-                        step="0.5"
-                        className="ucs-input"
-                        value={selectedFrame.yMm}
-                        disabled={readOnly || selectedFrame.locked}
-                        onChange={(e) => updateSelectedFrame({ yMm: Number(e.target.value) })}
-                      />
-                    </div>
-                    <div className="ucs-field">
-                      <label htmlFor="cf-w" className="ucs-field__label">
-                        W (mm)
-                      </label>
-                      <input
-                        id="cf-w"
-                        type="number"
-                        min={5}
-                        step="0.5"
-                        className="ucs-input"
-                        value={selectedFrame.widthMm}
-                        disabled={readOnly || selectedFrame.locked}
-                        onChange={(e) => updateSelectedFrame({ widthMm: Number(e.target.value) })}
-                      />
-                    </div>
-                    <div className="ucs-field">
-                      <label htmlFor="cf-h" className="ucs-field__label">
-                        H (mm)
-                      </label>
-                      <input
-                        id="cf-h"
-                        type="number"
-                        min={5}
-                        step="0.5"
-                        className="ucs-input"
-                        value={selectedFrame.heightMm}
-                        disabled={readOnly || selectedFrame.locked}
-                        onChange={(e) => updateSelectedFrame({ heightMm: Number(e.target.value) })}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="studio-grid-2">
-                    <div className="ucs-field">
-                      <label htmlFor="cf-opacity" className="ucs-field__label">
-                        Opacity ({Math.round((selectedFrame.opacity ?? 1) * 100)}%)
-                      </label>
-                      <input
-                        id="cf-opacity"
-                        data-testid="comp-inspector-opacity"
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={selectedFrame.opacity ?? 1}
-                        disabled={readOnly}
-                        onChange={(e) =>
-                          updateSelectedFrame({
-                            opacity: Math.max(0, Math.min(1, Number(e.target.value))),
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="ucs-field">
-                      <label htmlFor="cf-rot" className="ucs-field__label">
-                        Rotation (°)
-                      </label>
-                      <input
-                        id="cf-rot"
-                        data-testid="comp-inspector-rotation"
-                        type="number"
-                        min={-180}
-                        max={180}
-                        step={1}
-                        className="ucs-input"
-                        value={selectedFrame.rotationDeg ?? 0}
-                        disabled={readOnly}
-                        onChange={(e) =>
-                          updateSelectedFrame({
-                            rotationDeg: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div className="studio-grid-2">
-                    <div className="ucs-field">
-                      <label htmlFor="cf-fill" className="ucs-field__label">
-                        Fill
-                      </label>
-                      <div className="studio-row" style={{ gap: '4px' }}>
-                        <input
-                          id="cf-fill"
-                          className="ucs-input"
-                          style={{ flex: 1 }}
-                          placeholder="None"
-                          value={selectedFrame.fillColor ?? ''}
-                          disabled={readOnly}
-                          onChange={(e) =>
-                            updateSelectedFrame({ fillColor: e.target.value.trim() || null })
-                          }
-                        />
-                        {selectedFrame.fillColor && !readOnly ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => updateSelectedFrame({ fillColor: null })}
-                          >
-                            ×
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="ucs-field">
-                      <label htmlFor="cf-stroke" className="ucs-field__label">
-                        Border
-                      </label>
-                      <div className="studio-row" style={{ gap: '4px' }}>
-                        <input
-                          id="cf-stroke"
-                          data-testid="comp-inspector-stroke"
-                          className="ucs-input"
-                          style={{ flex: 1 }}
-                          placeholder="None"
-                          value={selectedFrame.strokeColor ?? ''}
-                          disabled={readOnly}
-                          onChange={(e) =>
-                            updateSelectedFrame({ strokeColor: e.target.value.trim() || null })
-                          }
-                        />
-                        {selectedFrame.strokeColor && !readOnly ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => updateSelectedFrame({ strokeColor: null })}
-                          >
-                            ×
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-
-                  {selectedFrame.frameType === 'image' ? (
-                    <>
-                      <div className="ucs-field">
-                        <label htmlFor="cf-asset" className="ucs-field__label">
-                          Linked Asset
-                        </label>
-                        <select
-                          id="cf-asset"
-                          className="ucs-select"
-                          value={selectedFrame.assetId ?? ''}
-                          disabled={readOnly}
-                          onChange={(e) => updateSelectedFrame({ assetId: e.target.value || null })}
-                        >
-                          <option value="">None (placeholder)</option>
-                          {assets.map((asset) => (
-                            <option key={asset.id} value={asset.id}>
-                              {asset.originalName}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="ucs-field">
-                        <label htmlFor="cf-fit" className="ucs-field__label">
-                          Image Fit
-                        </label>
-                        <select
-                          id="cf-fit"
-                          data-testid="comp-inspector-image-fit"
-                          className="ucs-select"
-                          value={selectedFrame.imageFit ?? 'cover'}
-                          disabled={readOnly}
-                          onChange={(e) =>
-                            updateSelectedFrame({
-                              imageFit: e.target.value as CompositionFrameImageFit,
-                            })
-                          }
-                        >
-                          <option value="cover">Cover (Fill Frame)</option>
-                          <option value="contain">Contain (Show Full Image)</option>
-                          <option value="fill">Stretch to Fill</option>
-                        </select>
-                      </div>
-                    </>
-                  ) : null}
-
-                  {selectedFrame.frameType === 'text' || selectedFrame.frameType === 'caption' ? (
-                    <>
-                      <div className="studio-grid-2">
-                        <div className="ucs-field">
-                          <label htmlFor="cf-font-family" className="ucs-field__label">
-                            Font Family
-                          </label>
-                          <select
-                            id="cf-font-family"
-                            data-testid="comp-inspector-font-family"
-                            className="ucs-select"
-                            value={selectedFrame.fontFamily ?? 'serif'}
-                            disabled={readOnly}
-                            onChange={(e) =>
-                              updateSelectedFrame({
-                                fontFamily: e.target.value as CompositionFrameFontFamily,
-                              })
-                            }
-                          >
-                            <option value="serif">Book Serif</option>
-                            <option value="sans">Clean Sans</option>
-                            <option value="mono">Monospace</option>
-                          </select>
-                        </div>
-                        <div className="ucs-field">
-                          <label htmlFor="cf-text-align" className="ucs-field__label">
-                            Alignment
-                          </label>
-                          <select
-                            id="cf-text-align"
-                            data-testid="comp-inspector-text-align"
-                            className="ucs-select"
-                            value={selectedFrame.textAlign ?? 'left'}
-                            disabled={readOnly}
-                            onChange={(e) =>
-                              updateSelectedFrame({
-                                textAlign: e.target.value as CompositionFrameTextAlign,
-                              })
-                            }
-                          >
-                            <option value="left">Left</option>
-                            <option value="center">Center</option>
-                            <option value="right">Right</option>
-                            <option value="justify">Justify</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div className="studio-grid-2">
-                        <div className="ucs-field">
-                          <label htmlFor="cf-cols" className="ucs-field__label">
-                            Columns
-                          </label>
-                          <input
-                            id="cf-cols"
-                            type="number"
-                            min={1}
-                            max={6}
-                            className="ucs-input"
-                            value={selectedFrame.columns}
-                            disabled={readOnly}
-                            onChange={(e) =>
-                              updateSelectedFrame({
-                                columns: Math.max(1, Math.min(6, Number(e.target.value) || 1)),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="ucs-field">
-                          <label htmlFor="cf-pt" className="ucs-field__label">
-                            Font (pt)
-                          </label>
-                          <input
-                            id="cf-pt"
-                            type="number"
-                            min={6}
-                            max={96}
-                            className="ucs-input"
-                            value={selectedFrame.fontSizePt}
-                            disabled={readOnly}
-                            onChange={(e) =>
-                              updateSelectedFrame({
-                                fontSizePt: Math.max(6, Math.min(96, Number(e.target.value) || 11)),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                      <div className="ucs-field">
-                        <label htmlFor="cf-text" className="ucs-field__label">
-                          Frame Text
-                        </label>
-                        <textarea
-                          id="cf-text"
-                          className="ucs-textarea"
-                          rows={4}
-                          value={selectedFrame.textContent ?? ''}
-                          disabled={readOnly}
-                          onChange={(e) => updateSelectedFrame({ textContent: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
+            {inspectorPortalTarget === undefined ? inspectorPanelNode : null}
           </div>
         </>
       ) : null}
+      {inspectorPortalTarget ? createPortal(inspectorPanelNode, inspectorPortalTarget) : null}
     </div>
   );
 }

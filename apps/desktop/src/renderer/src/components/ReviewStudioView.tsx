@@ -9,6 +9,11 @@ import type {
   ReviewThread,
 } from '@ucs/contracts';
 import { Badge, Banner, Button, EmptyState } from '@ucs/design-system';
+import {
+  extractInlineSuggestions,
+  resolveInlineSuggestionMarksInDoc,
+  type InlineTrackedSuggestion,
+} from '@ucs/domain';
 import { invokeCommand } from '../ipc-client.js';
 
 interface ReviewStudioViewProps {
@@ -47,6 +52,9 @@ export function ReviewStudioView({
   const [filterDocId, setFilterDocId] = useState<string>('');
   const [threads, setThreads] = useState<ReviewThread[]>([]);
   const [suggestions, setSuggestions] = useState<ReviewSuggestion[]>([]);
+  const [inlineSuggestions, setInlineSuggestions] = useState<
+    Array<InlineTrackedSuggestion & { documentId: string; documentTitle: string }>
+  >([]);
   const [gates, setGates] = useState<EditorialGate[]>([]);
   const [profiles, setProfiles] = useState<EditionProfile[]>([]);
   const [threadFilter, setThreadFilter] = useState<'all' | 'open' | 'resolved'>('all');
@@ -105,6 +113,27 @@ export function ReviewStudioView({
       setSuggestions(suggestionList);
       setGates(gateList);
       setProfiles(editionList);
+      const dbSugIds = new Set(suggestionList.map((s) => s.id));
+      const targetDocs = filterDocId ? documents.filter((d) => d.id === filterDocId) : documents;
+      const inlineAll: Array<
+        InlineTrackedSuggestion & { documentId: string; documentTitle: string }
+      > = [];
+      for (const doc of targetDocs) {
+        try {
+          const content = await invokeCommand('document.getContent', {
+            projectId,
+            documentId: doc.id,
+          });
+          for (const item of extractInlineSuggestions(content.document)) {
+            if (!dbSugIds.has(item.suggestionId)) {
+              inlineAll.push({ ...item, documentId: doc.id, documentTitle: doc.title });
+            }
+          }
+        } catch {
+          // ignore unreadable doc
+        }
+      }
+      setInlineSuggestions(inlineAll);
     } catch (err) {
       setStatusMsg({
         tone: 'danger',
@@ -238,6 +267,46 @@ export function ReviewStudioView({
       setStatusMsg({
         tone: 'danger',
         text: err instanceof Error ? err.message : 'Failed to resolve suggestion.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveInlineSuggestion = async (
+    documentId: string,
+    suggestionId: string,
+    action: 'accept' | 'reject',
+  ) => {
+    if (readOnly) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const current = await invokeCommand('document.getContent', { projectId, documentId });
+      const { updatedDoc, matched } = resolveInlineSuggestionMarksInDoc(
+        current.document,
+        suggestionId,
+        action,
+      );
+      if (matched) {
+        const saved = await invokeCommand('document.saveContent', {
+          projectId,
+          documentId,
+          document: updatedDoc,
+          createRevision: action === 'accept',
+          revisionSource: action === 'accept' ? 'suggestion' : 'autosave',
+        });
+        onDocumentModified?.(saved);
+      }
+      setStatusMsg({
+        tone: 'success',
+        text: `Inline tracked change ${action === 'accept' ? 'accepted into prose' : 'rejected'}.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setStatusMsg({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to resolve inline suggestion.',
       });
     } finally {
       setBusy(false);
@@ -614,8 +683,96 @@ export function ReviewStudioView({
       </div>
 
       <div className="studio-card studio-stack" data-testid="review-suggestions-list">
-        <strong>Tracked Suggestions ({suggestions.length})</strong>
-        {suggestions.length === 0 ? (
+        <div className="studio-row" style={{ justifyContent: 'space-between' }}>
+          <strong>Tracked Suggestions ({suggestions.length + inlineSuggestions.length})</strong>
+          <Badge tone="neutral">Unaccepted edits are excluded from exports</Badge>
+        </div>
+        {inlineSuggestions.length > 0 ? (
+          <div
+            className="studio-stack"
+            style={{ gap: '8px' }}
+            data-testid="review-inline-suggestions-list"
+          >
+            {inlineSuggestions.map((ins) => (
+              <div key={ins.suggestionId} className="studio-card" style={{ padding: '12px' }}>
+                <div className="studio-row" style={{ justifyContent: 'space-between' }}>
+                  <div className="studio-row">
+                    <Badge tone="warning">inline suggesting</Badge>
+                    <strong>{ins.documentTitle}</strong>
+                    <span
+                      style={{ fontSize: '0.8125rem', color: 'var(--ucs-color-text-secondary)' }}
+                    >
+                      by {ins.authorName}
+                    </span>
+                  </div>
+                  <div className="studio-row">
+                    {onOpenDocument ? (
+                      <Button size="sm" onClick={() => onOpenDocument(ins.documentId)}>
+                        Open Document
+                      </Button>
+                    ) : null}
+                    {!readOnly ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy}
+                          data-testid={`accept-inline-suggestion-${ins.suggestionId}`}
+                          onClick={() =>
+                            void handleResolveInlineSuggestion(
+                              ins.documentId,
+                              ins.suggestionId,
+                              'accept',
+                            )
+                          }
+                        >
+                          Accept &amp; Apply
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          data-testid={`reject-inline-suggestion-${ins.suggestionId}`}
+                          onClick={() =>
+                            void handleResolveInlineSuggestion(
+                              ins.documentId,
+                              ins.suggestionId,
+                              'reject',
+                            )
+                          }
+                        >
+                          Reject
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <div
+                  className="studio-stack"
+                  style={{ gap: '4px', marginTop: '8px', fontSize: '0.875rem' }}
+                >
+                  {ins.deletedText ? (
+                    <div>
+                      <span
+                        style={{ color: 'var(--ucs-color-danger)', textDecoration: 'line-through' }}
+                      >
+                        {ins.deletedText}
+                      </span>
+                    </div>
+                  ) : null}
+                  {ins.insertedText ? (
+                    <div>
+                      <span style={{ color: 'var(--ucs-color-success)', fontWeight: 600 }}>
+                        {ins.insertedText}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {suggestions.length === 0 && inlineSuggestions.length === 0 ? (
           <EmptyState
             title="No text suggestions yet"
             description="Propose non-destructive edits that authors can accept or reject with automatic revision snapshots."

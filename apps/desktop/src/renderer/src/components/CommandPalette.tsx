@@ -65,12 +65,12 @@ export function CommandPalette(): React.ReactElement | null {
       {
         id: 'toggle-theme',
         label:
-          resolveTheme(preferences?.theme ?? 'light', systemTheme) === 'dark'
+          resolveTheme(preferences?.theme ?? 'dark', systemTheme) === 'dark'
             ? 'Switch to Light Theme (Daylight Studio)'
             : 'Switch to Dark Theme',
         run: () =>
           void updatePreferences({
-            theme: getNextQuickToggleTheme(preferences?.theme ?? 'light', systemTheme),
+            theme: getNextQuickToggleTheme(preferences?.theme ?? 'dark', systemTheme),
           }),
       },
       {
@@ -117,9 +117,18 @@ export function CommandPalette(): React.ReactElement | null {
         },
         {
           id: 'toggle-focus',
-          label: layout.focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode',
+          label: layout.focusMode ? 'Show Panels' : 'Hide Panels',
           shortcut: `${shiftMod}F`,
           run: () => void updateLayout({ focusMode: !layout.focusMode }),
+        },
+        {
+          id: 'toggle-composition',
+          label: 'Toggle Composition Mode (Distraction-Free)',
+          shortcut: `${shiftMod}C`,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent('ucs:studio-action', { detail: 'toggle-composition-mode' }),
+            ),
         },
         {
           id: 'reset-layout',

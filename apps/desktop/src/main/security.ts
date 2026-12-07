@@ -57,6 +57,24 @@ export function buildContentSecurityPolicy(devServerOrigin?: string): string {
 }
 
 /**
+ * Builds an isolated Content Security Policy for headless HTML-to-PDF rendering.
+ * Allows inline `<style>` / `style="..."` and `data:` images while blocking scripts and network access.
+ */
+export function buildPdfRendererContentSecurityPolicy(): string {
+  return [
+    "default-src 'none'",
+    "script-src 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    "connect-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+/**
  * Validates that a navigation or IPC sender URL is strictly the local file bundle or allowed dev origin.
  */
 export function isAllowedAppUrl(targetUrl: string, allowedOrigin?: string): boolean {

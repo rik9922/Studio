@@ -56,8 +56,8 @@ export interface ThemeSelectorProps {
 }
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string; icon: string }> = [
-  { value: 'light', label: 'Light (Default)', icon: '☀' },
-  { value: 'dark', label: 'Dark', icon: '☾' },
+  { value: 'light', label: 'Light', icon: '☀' },
+  { value: 'dark', label: 'Dark (Default)', icon: '☾' },
   { value: 'system', label: 'System', icon: '◐' },
 ];
 
